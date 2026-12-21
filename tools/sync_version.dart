@@ -18,7 +18,8 @@ void main(List<String> arguments) {
       "const appReleaseVersion = '${version.split('+').first}';\n";
   final output = File('${root.path}/lib/app_version.g.dart');
   if (arguments.contains('--check')) {
-    if (!output.existsSync() || output.readAsStringSync() != text) {
+    if (!output.existsSync() ||
+        output.readAsStringSync().replaceAll('\r\n', '\n') != text) {
       stderr.writeln('Run dart tools/sync_version.dart before building.');
       exitCode = 1;
     }

@@ -82,6 +82,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
           flutter pub get --enforce-lockfile
           dart tools/sync_version.dart --check
           flutter build windows --release --no-pub
