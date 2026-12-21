@@ -209,7 +209,7 @@ jobs:
         run: |
           pacman -Syu --noconfirm --needed base-devel clang cmake ninja pkgconf \
             gtk3 mpv mimalloc libsecret webkit2gtk-4.1 libayatana-appindicator libpulse \
-            xdg-user-dirs git curl unzip xz
+            xdg-user-dirs xdg-desktop-portal-gtk xdg-desktop-portal git curl unzip xz
       - uses: actions/checkout@v4
       - name: Prepare build user and Flutter
         run: |
