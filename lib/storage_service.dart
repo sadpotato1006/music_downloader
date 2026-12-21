@@ -43,6 +43,8 @@ class StorageService {
 
   final Directory? _supportDirectoryOverride;
   Future<Directory> audioCacheDirectory() => _supportDirectory('audio_cache');
+  Future<Directory> librarySearchDirectory() =>
+      _supportDirectory('library_search');
   final Map<String, Future<void>> _writeQueues = {};
   final Map<String, Future<void>> _snapshotWrites = {};
   final Map<String, String> _snapshotHashes = {};

@@ -1,3 +1,6 @@
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:qingting/models.dart';
@@ -150,4 +153,59 @@ void main() {
       await preferences.flush();
     },
   );
+
+  test(
+    'qingTingTheme preserves platform default font on Windows and uses Noto Sans CJK SC on Linux',
+    () {
+      final theme = qingTingTheme();
+      final bodyMediumFont = theme.textTheme.bodyMedium?.fontFamily;
+      if (Platform.isLinux) {
+        expect(bodyMediumFont, 'Noto Sans CJK SC');
+      } else {
+        expect(
+          bodyMediumFont,
+          ThemeData.light().textTheme.bodyMedium?.fontFamily,
+        );
+        expect(bodyMediumFont, isNot('Microsoft YaHei'));
+        if (Platform.isWindows) {
+          debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+          try {
+            final windowsTheme = qingTingTheme(theme: 'apricot');
+            expect(windowsTheme.textTheme.bodyMedium?.fontFamily, 'Segoe UI');
+            expect(
+              windowsTheme.textTheme.bodyMedium?.fontFamily,
+              isNot('Microsoft YaHei'),
+            );
+          } finally {
+            debugDefaultTargetPlatformOverride = null;
+          }
+        }
+      }
+    },
+  );
+
+  testWidgets('AppThemeScope provides localized text geometry', (tester) async {
+    final preferences = SettingsController(save: (_) async {});
+    addTearDown(preferences.dispose);
+    TextStyle? bodyMedium;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: AppThemeScope(
+          theme: preferences.theme,
+          child: Builder(
+            builder: (context) {
+              bodyMedium = Theme.of(context).textTheme.bodyMedium;
+              return const SizedBox();
+            },
+          ),
+        ),
+      ),
+    );
+    expect(bodyMedium, isNotNull);
+    expect(bodyMedium!.fontSize, isNotNull);
+    expect(bodyMedium!.fontWeight, isNotNull);
+    expect(bodyMedium!.letterSpacing, isNotNull);
+    expect(bodyMedium!.height, isNotNull);
+    await preferences.flush();
+  });
 }

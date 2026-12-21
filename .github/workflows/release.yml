@@ -1,0 +1,336 @@
+name: Release All Platforms
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish_mode:
+        description: '发布方式：draft（创建/更新 Release 草稿，推荐）、artifacts_only（仅上传构建产物）、publish（直接发布正式 Release）'
+        type: choice
+        required: true
+        default: draft
+        options:
+          - draft
+          - artifacts_only
+          - publish
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  FLUTTER_VERSION: '3.44.2'
+
+jobs:
+  prepare:
+    name: Read Version & Check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      build: ${{ steps.meta.outputs.build }}
+      full_version: ${{ steps.meta.outputs.full_version }}
+      tag: ${{ steps.meta.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Parse pubspec.yaml version
+        id: meta
+        run: |
+          set -euo pipefail
+          full=$(sed -nE 's/^version:[[:space:]]*([0-9]+\.[0-9]+\.[0-9]+\+[0-9]+)[[:space:]]*$/\1/p' pubspec.yaml)
+          if [[ -z "$full" ]]; then
+            echo "::error::无法从 pubspec.yaml 解析 version: X.Y.Z+N"
+            exit 1
+          fi
+          ver="${full%+*}"
+          bld="${full#*+}"
+          echo "version=$ver" >> "$GITHUB_OUTPUT"
+          echo "build=$bld" >> "$GITHUB_OUTPUT"
+          echo "full_version=$full" >> "$GITHUB_OUTPUT"
+          echo "tag=v$ver" >> "$GITHUB_OUTPUT"
+          echo "Parsed release version: $full (tag: v$ver)"
+      - name: Install Flutter ${{ env.FLUTTER_VERSION }}
+        run: |
+          git clone --depth 1 --branch "${FLUTTER_VERSION}" https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/flutter/bin/flutter" config --no-analytics
+      - name: Verify lockfile, version sync, analyze and tests
+        run: |
+          flutter pub get --enforce-lockfile
+          dart tools/sync_version.dart --check
+          flutter analyze --no-pub
+          flutter test --no-pub
+
+  windows:
+    name: Build Windows (x64)
+    needs: prepare
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: nuget/setup-nuget@v2
+      - name: Install Flutter ${{ env.FLUTTER_VERSION }}
+        shell: pwsh
+        run: |
+          $flutterDir = Join-Path $env:RUNNER_TEMP 'flutter'
+          git clone --depth 1 --branch $env:FLUTTER_VERSION https://github.com/flutter/flutter.git $flutterDir
+          Add-Content -Path $env:GITHUB_PATH -Value (Join-Path $flutterDir 'bin')
+          & (Join-Path $flutterDir 'bin\flutter.bat') config --enable-windows-desktop --no-analytics
+      - name: Build Windows release and installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          flutter pub get --enforce-lockfile
+          dart tools/sync_version.dart --check
+          flutter build windows --release --no-pub
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/windows_installer/build-windows-installer.ps1
+          Get-ChildItem "dist/v${{ needs.prepare.outputs.version }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: |
+            dist/v${{ needs.prepare.outputs.version }}/QingTingSetup-*.exe
+            dist/v${{ needs.prepare.outputs.version }}/QingTing-*-windows-x64.zip
+          if-no-files-found: error
+
+  android:
+    name: Build Android (APK)
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify Android signing secrets
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          missing=()
+          [[ -z "$ANDROID_KEYSTORE_BASE64" ]] && missing+=("ANDROID_KEYSTORE_BASE64")
+          [[ -z "$ANDROID_STORE_PASSWORD" ]] && missing+=("ANDROID_STORE_PASSWORD")
+          [[ -z "$ANDROID_KEY_ALIAS" ]] && missing+=("ANDROID_KEY_ALIAS")
+          [[ -z "$ANDROID_KEY_PASSWORD" ]] && missing+=("ANDROID_KEY_PASSWORD")
+          if (( ${#missing[@]} > 0 )); then
+            echo "::error::缺少 Android 签名 Secrets：${missing[*]}。请在 GitHub 仓库 Settings -> Secrets and variables -> Actions 中添加这 4 项后重试。"
+            exit 1
+          fi
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Install Flutter ${{ env.FLUTTER_VERSION }}
+        run: |
+          git clone --depth 1 --branch "${FLUTTER_VERSION}" https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/flutter/bin/flutter" config --no-analytics
+      - name: Materialize temporary Android keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > android/release-keystore.jks
+          chmod 600 android/release-keystore.jks
+          cat > keystore.properties <<EOF
+          storeFile=android/release-keystore.jks
+          storePassword=$ANDROID_STORE_PASSWORD
+          keyAlias=$ANDROID_KEY_ALIAS
+          keyPassword=$ANDROID_KEY_PASSWORD
+          EOF
+          chmod 600 keystore.properties
+      - name: Build and verify Android release APK
+        run: |
+          set -euo pipefail
+          flutter pub get --enforce-lockfile
+          dart tools/sync_version.dart --check
+          flutter build apk --release --no-pub
+          out_dir="dist/v${{ needs.prepare.outputs.version }}"
+          apk="$out_dir/QingTing-v${{ needs.prepare.outputs.version }}-build${{ needs.prepare.outputs.build }}.apk"
+          mkdir -p "$out_dir"
+          cp build/app/outputs/flutter-apk/app-release.apk "$apk"
+          apksigner=$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -name apksigner | sort -V | tail -n 1)
+          if [[ -n "$apksigner" ]]; then
+            "$apksigner" verify --verbose --print-certs "$apk"
+          fi
+      - name: Cleanup temporary keystore
+        if: always()
+        run: rm -f android/release-keystore.jks keystore.properties
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-android
+          path: dist/v${{ needs.prepare.outputs.version }}/QingTing-v${{ needs.prepare.outputs.version }}-build${{ needs.prepare.outputs.build }}.apk
+          if-no-files-found: error
+
+  ubuntu:
+    name: Build Ubuntu/Debian (x64)
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install native dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev \
+            libstdc++-12-dev libmpv-dev libmimalloc-dev liblzma-dev dpkg-dev libsecret-1-dev \
+            libwebkit2gtk-4.1-dev libayatana-appindicator3-dev libpulse-dev
+      - name: Install Flutter ${{ env.FLUTTER_VERSION }}
+        run: |
+          git clone --depth 1 --branch "${FLUTTER_VERSION}" https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/flutter/bin/flutter" config --enable-linux-desktop --no-analytics
+      - name: Build Linux DEB and tar.gz
+        run: |
+          flutter pub get --enforce-lockfile
+          dart tools/sync_version.dart --check
+          bash tools/linux/build-linux.sh --deb
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-ubuntu
+          path: |
+            dist/*-linux-x64.tar.gz
+            dist/*-linux-x64.deb
+          if-no-files-found: error
+
+  arch:
+    name: Build Arch Linux (x86_64)
+    needs: prepare
+    runs-on: ubuntu-24.04
+    container: archlinux:base-devel
+    timeout-minutes: 45
+    steps:
+      - name: Install Arch build dependencies
+        run: |
+          pacman -Syu --noconfirm --needed base-devel clang cmake ninja pkgconf \
+            gtk3 mpv mimalloc libsecret webkit2gtk-4.1 libayatana-appindicator libpulse \
+            xdg-user-dirs git curl unzip xz
+      - uses: actions/checkout@v4
+      - name: Prepare build user and Flutter
+        run: |
+          useradd -m builder
+          git clone --depth 1 --branch "${FLUTTER_VERSION}" https://github.com/flutter/flutter.git /opt/flutter
+          mkdir -p /home/builder/qingting
+          tar -cf - lib test linux tools assets third_party pubspec.yaml pubspec.lock analysis_options.yaml .metadata \
+            | tar -xf - -C /home/builder/qingting
+          chown -R builder:builder /home/builder/qingting /opt/flutter
+      - name: Build Arch package
+        run: |
+          runuser -u builder -- bash -c '
+            set -euo pipefail
+            export PATH="/opt/flutter/bin:$PATH"
+            cd /home/builder/qingting
+            flutter config --enable-linux-desktop --no-analytics
+            flutter pub get --enforce-lockfile
+            dart tools/sync_version.dart --check
+            bash tools/arch/build-arch.sh
+          '
+          mkdir -p dist
+          cp /home/builder/qingting/dist/*.pkg.tar.zst* dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-arch
+          path: dist/*.pkg.tar.zst*
+          if-no-files-found: error
+
+  package-release:
+    name: Assemble Manifest & Publish Release
+    needs: [prepare, windows, android, ubuntu, arch]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download all platform artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist/v${{ needs.prepare.outputs.version }}
+          merge-multiple: true
+      - name: Install Flutter ${{ env.FLUTTER_VERSION }} (for manifest tool)
+        run: |
+          git clone --depth 1 --branch "${FLUTTER_VERSION}" https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/flutter/bin/flutter" config --no-analytics
+      - name: Generate qingting-update.json and SHA256SUMS.txt
+        run: |
+          set -euo pipefail
+          flutter pub get --enforce-lockfile
+          dart run tools/build_update_manifest.dart
+          dir="dist/v${{ needs.prepare.outputs.version }}"
+          (
+            cd "$dir"
+            LC_ALL=C sha256sum \
+              QingTingSetup-*.exe \
+              QingTing-*-windows-x64.zip \
+              QingTing-v*-build*.apk \
+              QingTing-*-linux-x64.deb \
+              QingTing-*-linux-x64.tar.gz \
+              qingting-*-x86_64.pkg.tar.zst \
+              qingting-update.json > SHA256SUMS.txt
+          )
+          ls -lh "$dir"
+          cat "$dir/qingting-update.json"
+          cat "$dir/SHA256SUMS.txt"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: QingTing-v${{ needs.prepare.outputs.full_version }}-all-platforms
+          path: dist/v${{ needs.prepare.outputs.version }}/*
+          if-no-files-found: error
+      - name: Extract release notes from CHANGELOG.md
+        if: inputs.publish_mode != 'artifacts_only'
+        env:
+          FULL_VERSION: ${{ needs.prepare.outputs.full_version }}
+        run: |
+          python3 - <<'PY' > "$RUNNER_TEMP/release-notes.md"
+          import os, re, pathlib
+          full = os.environ["FULL_VERSION"]
+          text = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8")
+          pattern = re.compile(
+              r"^##\s+v" + re.escape(full) + r"[^\n]*\n(.*?)(?=^##\s+v|\Z)",
+              re.M | re.S,
+          )
+          m = pattern.search(text)
+          if m and m.group(1).strip():
+              print(m.group(1).strip())
+          else:
+              print(f"青听 v{full} 全平台构建产物。")
+          PY
+          cat "$RUNNER_TEMP/release-notes.md"
+      - name: Create or update GitHub Release
+        if: inputs.publish_mode != 'artifacts_only'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          FULL_VERSION: ${{ needs.prepare.outputs.full_version }}
+          PUBLISH_MODE: ${{ inputs.publish_mode }}
+          DIST_DIR: dist/v${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          is_draft="false"
+          create_flags=()
+          if [[ "$PUBLISH_MODE" == "draft" ]]; then
+            is_draft="true"
+            create_flags+=(--draft)
+          fi
+          exists="false"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            exists="true"
+          elif gh release list --limit 50 --json tagName --jq '.[].tagName' | grep -Fxq "$TAG"; then
+            exists="true"
+          fi
+          if [[ "$exists" == "true" ]]; then
+            gh release edit "$TAG" \
+              --title "青听 v${FULL_VERSION}" \
+              --notes-file "$RUNNER_TEMP/release-notes.md" \
+              --draft="$is_draft"
+            gh release upload "$TAG" "$DIST_DIR"/* --clobber
+          else
+            gh release create "$TAG" "$DIST_DIR"/* \
+              --title "青听 v${FULL_VERSION}" \
+              --notes-file "$RUNNER_TEMP/release-notes.md" \
+              "${create_flags[@]}"
+          fi

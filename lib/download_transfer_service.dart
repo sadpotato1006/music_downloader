@@ -29,17 +29,17 @@ class DownloadTransferService {
   }) async {
     final file = File(task.savePath);
     await file.parent.create(recursive: true);
-    final offset = allowResume && await file.exists() ? await file.length() : 0;
+    final validator = task.resumeValidator?.trim() ?? '';
+    final canResume =
+        allowResume && validator.isNotEmpty && !validator.startsWith('W/');
+    final offset = canResume && await file.exists() ? await file.length() : 0;
     final headers = <String, dynamic>{...task.candidate.headers}
       ..removeWhere(
         (key, _) => const {'range', 'if-range'}.contains(key.toLowerCase()),
       );
-    final validator = task.resumeValidator?.trim() ?? '';
     if (offset > 0) {
       headers[HttpHeaders.rangeHeader] = 'bytes=$offset-';
-      if (validator.isNotEmpty && !validator.startsWith('W/')) {
-        headers[HttpHeaders.ifRangeHeader] = validator;
-      }
+      headers[HttpHeaders.ifRangeHeader] = validator;
     }
     final response = await _dio.getUri<ResponseBody>(
       Uri.parse(task.candidate.url),
@@ -77,11 +77,7 @@ class DownloadTransferService {
         caseSensitive: false,
       ).firstMatch(range?.trim() ?? '');
       final total = totalMatch == null ? null : int.tryParse(totalMatch[1]!);
-      if (offset > 0 &&
-          total == offset &&
-          validator.isNotEmpty &&
-          !validator.startsWith('W/') &&
-          responseValidator == validator) {
+      if (offset > 0 && total == offset && responseValidator == validator) {
         await body.stream.listen(null, onError: (_) {}).cancel();
         await validateFile(file);
         onResponse(offset, total, responseValidator);
@@ -127,10 +123,7 @@ class DownloadTransferService {
       await restart('服务器返回了无效的断点范围，重新完整下载。');
       return;
     }
-    if (partial &&
-        offset > 0 &&
-        validator.isNotEmpty &&
-        (validator.startsWith('W/') || responseValidator != validator)) {
+    if (partial && offset > 0 && responseValidator != validator) {
       await restart('断点文件版本已变化或无法确认，重新完整下载。');
       return;
     }
@@ -138,16 +131,16 @@ class DownloadTransferService {
     final total = partial
         ? rangeTotal ?? (length == null ? null : base + length)
         : length;
-    onResponse(
-      base,
-      total,
-      responseValidator.isEmpty ? null : responseValidator,
-    );
     final output = await file.open(
       mode: partial && offset > 0 ? FileMode.append : FileMode.write,
     );
     var received = base;
     try {
+      onResponse(
+        base,
+        total,
+        responseValidator.isEmpty ? null : responseValidator,
+      );
       await for (final chunk in body.stream) {
         if (token.isCancelled) throw token.cancelError!;
         await output.writeFrom(chunk);

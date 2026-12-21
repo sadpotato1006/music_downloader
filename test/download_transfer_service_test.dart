@@ -116,6 +116,34 @@ void main() {
     expect(adapter.requests.single.headers['if-range'], '"same"');
     expect(await file.readAsBytes(), _audio);
   });
+  for (final validator in [null, 'W/"same"']) {
+    test('downloads the whole replacement with validator $validator', () async {
+      final replacement = [..._audio.take(8), 2, 2, 2, 2, 3, 3, 3, 3];
+      await file.writeAsBytes(_audio.take(12).toList());
+      adapter.responses.add(_Response(200, replacement));
+      await download(validator: validator);
+      final headers = adapter.requests.single.headers;
+      expect(headers['range'], isNull);
+      expect(headers['if-range'], isNull);
+      expect(await file.readAsBytes(), replacement);
+    });
+  }
+  test(
+    'discards an unsolicited tail when the partial file has no validator',
+    () async {
+      final replacement = [..._audio.take(8), 2, 2, 2, 2, 3, 3, 3, 3];
+      await file.writeAsBytes(_audio.take(12).toList());
+      adapter.responses.addAll([
+        _Response(206, replacement.skip(12).toList(), {
+          'content-range': ['bytes 12-15/16'],
+        }),
+        _Response(200, replacement),
+      ]);
+      await download();
+      expect(adapter.requests, hasLength(2));
+      expect(await file.readAsBytes(), replacement);
+    },
+  );
   for (final returnedValidator in ['"new"', '']) {
     test(
       '416 cannot accept same-length content with validator $returnedValidator',
@@ -177,7 +205,7 @@ void main() {
           }),
           _Response(200, _audio),
         ]);
-        await download();
+        await download(validator: '"same"');
         expect(adapter.requests, hasLength(2));
         expect(await file.readAsBytes(), _audio);
       },

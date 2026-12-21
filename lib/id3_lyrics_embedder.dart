@@ -83,14 +83,23 @@ class Id3LyricsEmbedder {
     return extractCoverBytes(await _readId3Tag(file));
   }
 
-  static Future<Id3Metadata> extractMetadata(File file) async {
+  static Future<Id3Metadata> extractMetadata(
+    File file, {
+    bool includeCover = true,
+  }) async {
     if (!await file.exists()) {
       return const Id3Metadata();
     }
-    return extractMetadataBytes(await _readId3Tag(file));
+    return extractMetadataBytes(
+      await _readId3Tag(file),
+      includeCover: includeCover,
+    );
   }
 
-  static Id3Metadata extractMetadataBytes(List<int> bytes) {
+  static Id3Metadata extractMetadataBytes(
+    List<int> bytes, {
+    bool includeCover = true,
+  }) {
     final source = Uint8List.fromList(bytes);
     String? title;
     String? artist;
@@ -129,13 +138,15 @@ class Id3LyricsEmbedder {
           lyrics ??= _parseCommentLyricsFrame(frame.payload);
           break;
         case 'APIC':
-          cover ??= _parseAttachedPictureFrame(frame.payload);
+          if (includeCover) cover ??= _parseAttachedPictureFrame(frame.payload);
           break;
         case 'PIC':
-          cover ??= _parseAttachedPictureFrame(
-            frame.payload,
-            legacyPictureFrame: true,
-          );
+          if (includeCover) {
+            cover ??= _parseAttachedPictureFrame(
+              frame.payload,
+              legacyPictureFrame: true,
+            );
+          }
           break;
       }
     }

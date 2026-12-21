@@ -148,6 +148,7 @@ class LibrarySearchIndex {
   factory LibrarySearchIndex.fromTrack(
     DownloadedTrack track, {
     String? lyrics,
+    List<String> Function(String)? pinyinFor,
   }) {
     final metadataFields = [
       track.title,
@@ -155,34 +156,32 @@ class LibrarySearchIndex {
       track.album,
     ].where((value) => value.trim().isNotEmpty).toList();
     final metadataText = metadataFields.join(' ');
-    final pinyinInitials = LibrarySearch.normalize(
-      LibrarySearch._safeShortPinyin(metadataText),
-    );
-    final fieldPinyinInitials = List<String>.unmodifiable([
-      for (final field in metadataFields)
-        LibrarySearch.normalize(LibrarySearch._safeShortPinyin(field)),
-    ]);
+    final lookup = pinyinFor ?? buildPinyin;
+    final joined = lookup(metadataText);
+    final fields = [for (final field in metadataFields) lookup(field)];
+    final pinyinInitials = joined.first;
+    final fieldPinyinInitials = [for (final field in fields) field.first];
     return LibrarySearchIndex._(
       normalizedText: LibrarySearch.normalize(metadataText),
       pinyinInitials: pinyinInitials,
       foldedPinyinInitials: LibrarySearch._foldRepeatedAsciiLetters(
         pinyinInitials,
       ),
-      fullPinyin: LibrarySearch.normalize(
-        LibrarySearch._safeFullPinyin(metadataText),
-      ),
+      fullPinyin: joined.last,
       fieldPinyinInitials: fieldPinyinInitials,
       foldedFieldPinyinInitials: [
         for (final field in fieldPinyinInitials)
           LibrarySearch._foldRepeatedAsciiLetters(field),
       ],
-      fieldFullPinyin: [
-        for (final field in metadataFields)
-          LibrarySearch.normalize(LibrarySearch._safeFullPinyin(field)),
-      ],
+      fieldFullPinyin: [for (final field in fields) field.last],
       normalizedLyrics: LibrarySearch.normalize(lyrics ?? ''),
     );
   }
+
+  static List<String> buildPinyin(String text) => [
+    LibrarySearch.normalize(LibrarySearch._safeShortPinyin(text)),
+    LibrarySearch.normalize(LibrarySearch._safeFullPinyin(text)),
+  ];
 
   final String normalizedText;
   final String pinyinInitials;

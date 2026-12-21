@@ -1,5 +1,3 @@
-import 'dart:io';
-
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:qingting/anyshare_auth.dart';
@@ -114,14 +112,7 @@ void main() {
                 'token',
               ]);
               final device = (body['metadata'] as Map)['device'] as Map;
-              expect(
-                device['client_type'],
-                Platform.isWindows || Platform.isLinux
-                    ? 'web'
-                    : Platform.isAndroid
-                    ? 'android'
-                    : 'linux',
-              );
+              expect(device['client_type'], 'web');
               handler.resolve(
                 Response(
                   requestOptions: request,
@@ -208,41 +199,44 @@ void main() {
   });
 
   test(
-    'desktop replaces old native-type client before login',
+    'all platforms replace old native-type or android client before login',
     () async {
-      final credentials = _MemoryCredentials();
-      credentials.values['anyshare.oauth.client'] =
-          '{"id":"old-client","secret":"old-secret"}';
-      credentials.values['anyshare.oauth.token'] =
-          '{"accessToken":"old-token","refreshToken":"old-refresh",'
-          '"expiresAt":"2099-01-01T00:00:00.000"}';
-      final dio = Dio();
-      dio.interceptors.add(
-        InterceptorsWrapper(
-          onRequest: (request, handler) {
-            final body = request.data as Map<String, dynamic>;
-            final device = (body['metadata'] as Map)['device'] as Map;
-            expect(device['client_type'], 'web');
-            handler.resolve(
-              Response(
-                requestOptions: request,
-                statusCode: 201,
-                data: {
-                  'client_id': 'web-client',
-                  'client_secret': 'new-secret',
-                },
-              ),
-            );
-          },
-        ),
-      );
-      final auth = AnyShareAuth(dio: dio, credentials: credentials);
-      expect(await auth.restore(), isFalse);
-      expect(credentials.values.containsKey('anyshare.oauth.token'), isFalse);
-      final url = await auth.beginLogin();
-      expect(url.queryParameters['client_id'], 'web-client');
-      expect(credentials.values['anyshare.oauth.client'], contains('"web"'));
+      for (final legacyClientJson in [
+        '{"id":"old-client","secret":"old-secret"}',
+        '{"id":"old-client","secret":"old-secret","clientType":"android"}',
+      ]) {
+        final credentials = _MemoryCredentials();
+        credentials.values['anyshare.oauth.client'] = legacyClientJson;
+        credentials.values['anyshare.oauth.token'] =
+            '{"accessToken":"old-token","refreshToken":"old-refresh",'
+            '"expiresAt":"2099-01-01T00:00:00.000"}';
+        final dio = Dio();
+        dio.interceptors.add(
+          InterceptorsWrapper(
+            onRequest: (request, handler) {
+              final body = request.data as Map<String, dynamic>;
+              final device = (body['metadata'] as Map)['device'] as Map;
+              expect(device['client_type'], 'web');
+              handler.resolve(
+                Response(
+                  requestOptions: request,
+                  statusCode: 201,
+                  data: {
+                    'client_id': 'web-client',
+                    'client_secret': 'new-secret',
+                  },
+                ),
+              );
+            },
+          ),
+        );
+        final auth = AnyShareAuth(dio: dio, credentials: credentials);
+        expect(await auth.restore(), isFalse);
+        expect(credentials.values.containsKey('anyshare.oauth.token'), isFalse);
+        final url = await auth.beginLogin();
+        expect(url.queryParameters['client_id'], 'web-client');
+        expect(credentials.values['anyshare.oauth.client'], contains('"web"'));
+      }
     },
-    skip: !(Platform.isWindows || Platform.isLinux),
   );
 }

@@ -74,7 +74,7 @@ ThemeData qingTingTheme({String theme = 'lightGreen'}) {
   final id = normalizeAppTheme(theme);
   return _themeCache.putIfAbsent(id, () {
     final palette = themePalettes.firstWhere((value) => value.id == id);
-    final font = Platform.isLinux ? 'Noto Sans CJK SC' : 'Microsoft YaHei';
+    final font = Platform.isLinux ? 'Noto Sans CJK SC' : null;
     final scheme =
         ColorScheme.fromSeed(
           seedColor: palette.primary,
@@ -182,13 +182,23 @@ class AppThemeScope extends StatelessWidget {
     valueListenable: theme,
     child: child,
     builder: (context, id, child) {
-      final theme = qingTingTheme(theme: id);
+      final base = qingTingTheme(theme: id);
+      final category =
+          Localizations.of<MaterialLocalizations>(
+            context,
+            MaterialLocalizations,
+          )?.scriptCategory ??
+          ScriptCategory.englishLike;
+      final localized = ThemeData.localize(
+        base,
+        base.typography.geometryThemeFor(category),
+      );
       return Theme(
-        data: theme,
+        data: localized,
         child: AnnotatedRegion<SystemUiOverlayStyle>(
           value: systemUiOverlayStyle.copyWith(
-            statusBarColor: theme.scaffoldBackgroundColor,
-            systemNavigationBarColor: theme.scaffoldBackgroundColor,
+            statusBarColor: localized.scaffoldBackgroundColor,
+            systemNavigationBarColor: localized.scaffoldBackgroundColor,
           ),
           child: child!,
         ),

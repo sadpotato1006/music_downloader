@@ -1,11 +1,8 @@
 part of '../app_controller.dart';
 
 extension AppControllerLibraryActions on AppController {
-  bool _tryBeginMetadataRead(String path, {bool completedDownload = false}) =>
-      _songFiles.tryRead(
-        _trackPathKey(path),
-        completedDownload: completedDownload,
-      );
+  bool _tryBeginMetadataRead(String path) =>
+      _songFiles.tryRead(_trackPathKey(path));
 
   Future<bool> _beginMetadataReadWhenAvailable(String path) =>
       _songFiles.readWhenAvailable(_trackPathKey(path));
@@ -477,28 +474,48 @@ extension AppControllerLibraryActions on AppController {
 
   Set<String> _unfinishedDownloadPaths() => downloads.unfinishedPaths;
 
-  Future<int> scanCurrentDownloadDirectory() {
+  Future<int> scanCurrentDownloadDirectory() => _refreshDownloadDirectory();
+
+  Future<int> _refreshDownloadDirectory({
+    Directory? scannedDirectory,
+    Set<String>? scannedPaths,
+    Set<String>? importPaths,
+  }) {
     final running = _libraryScanOperation;
     if (running != null) return running;
     late final Future<int> operation;
-    operation = _scanCurrentDownloadDirectory().whenComplete(() {
-      if (identical(_libraryScanOperation, operation)) {
-        _libraryScanOperation = null;
-      }
-    });
+    operation =
+        _scanCurrentDownloadDirectory(
+          scannedDirectory: scannedDirectory,
+          scannedPaths: scannedPaths,
+          importPaths: importPaths,
+        ).whenComplete(() {
+          if (identical(_libraryScanOperation, operation)) {
+            _libraryScanOperation = null;
+          }
+        });
     _libraryScanOperation = operation;
     return operation;
   }
 
-  Future<int> _scanCurrentDownloadDirectory() async {
+  Future<int> _scanCurrentDownloadDirectory({
+    Directory? scannedDirectory,
+    Set<String>? scannedPaths,
+    Set<String>? importPaths,
+  }) async {
     final activeSettings = settings;
     if (activeSettings == null || isScanningDownloadDirectory) {
       return 0;
     }
 
     final directory = Directory(activeSettings.downloadDirectory);
+    if (scannedDirectory != null &&
+        _trackPathKey(p.absolute(scannedDirectory.path)) !=
+            _trackPathKey(p.absolute(directory.path))) {
+      return 0;
+    }
     isScanningDownloadDirectory = true;
-    globalMessage = null;
+    if (scannedDirectory == null) globalMessage = null;
     _notify();
 
     try {
@@ -507,16 +524,15 @@ extension AppControllerLibraryActions on AppController {
         return 0;
       }
 
-      final knownPaths = {
-        for (final track in downloadedTracks) _trackPathKey(track.path): track,
-      };
+      final knownPaths = _downloadedTracksByPath;
       final unfinishedPaths = _unfinishedDownloadPaths();
       final newAudioFiles = <({File file, String format})>[];
+      final seenPaths = <String>{};
+      final files = scannedPaths == null
+          ? directory.list(recursive: true, followLinks: false)
+          : Stream<File>.fromIterable(scannedPaths.map(File.new));
 
-      await for (final entity in directory.list(
-        recursive: true,
-        followLinks: false,
-      )) {
+      await for (final entity in files) {
         if (entity is! File) {
           continue;
         }
@@ -527,17 +543,21 @@ extension AppControllerLibraryActions on AppController {
         }
 
         final normalizedPath = _trackPathKey(entity.path);
+        seenPaths.add(_trackPathKey(p.absolute(entity.path)));
         if (knownPaths.containsKey(normalizedPath) ||
-            unfinishedPaths.contains(normalizedPath)) {
+            unfinishedPaths.contains(normalizedPath) ||
+            (importPaths != null && !importPaths.contains(entity.path))) {
           continue;
         }
         newAudioFiles.add((file: entity, format: format));
       }
 
       final parsed = await mapWithConcurrency(newAudioFiles, (input) async {
+        final entity = input.file;
+        if (!await _beginMetadataReadWhenAvailable(entity.path)) return null;
         try {
-          final entity = input.file;
           final stat = await entity.stat();
+          if (stat.type != FileSystemEntityType.file) return null;
           final metadata = await _readLocalAudioMetadata(entity, input.format);
           final fileName = _parseTrackNameFromFile(entity.path);
           return DownloadedTrack(
@@ -558,6 +578,8 @@ extension AppControllerLibraryActions on AppController {
         } catch (_) {
           // Ignore a single unreadable file and keep scanning the directory.
           return null;
+        } finally {
+          _endMetadataRead(entity.path);
         }
       }, maxConcurrent: 4);
       // Downloads can start or finish while metadata is being read. Recheck
@@ -577,11 +599,10 @@ extension AppControllerLibraryActions on AppController {
       downloadedTracks = [...imported, ...downloadedTracks];
       final rootKey = _trackPathKey(p.absolute(directory.path));
       final removed = await _removeUnavailableDownloadedTracks(
-        downloadedTracks.where(
-          (track) =>
-              p.isWithin(rootKey, _trackPathKey(p.absolute(track.path))) &&
-              !unfinishedPaths.contains(_trackPathKey(track.path)),
-        ),
+        downloadedTracks.where((track) {
+          final path = _trackPathKey(p.absolute(track.path));
+          return !seenPaths.contains(path) && p.isWithin(rootKey, path);
+        }),
       );
       if (imported.isNotEmpty && removed == 0) {
         await _saveDownloadedTracks();
@@ -590,6 +611,7 @@ extension AppControllerLibraryActions on AppController {
         unawaited(_ensureLibraryLyricsForQuery(libraryQuery));
       }
 
+      if (scannedDirectory != null) return imported.length;
       globalMessage = removed > 0
           ? '扫描完成，已导入 ${imported.length} 首本地歌曲，清理 $removed 首文件已不存在的歌曲记录。'
           : imported.isEmpty
@@ -1364,8 +1386,6 @@ extension AppControllerLibraryActions on AppController {
 
   Future<PlayerItem?> _playerItemFromDownloadedTrack(
     DownloadedTrack track, {
-    bool includeLyrics = true,
-    bool includeMetadata = true,
     bool showMissingMessage = true,
     bool metadataReadHeld = false,
     bool Function()? shouldRun,
@@ -1390,52 +1410,24 @@ extension AppControllerLibraryActions on AppController {
         return null;
       }
 
-      Id3Metadata metadata = const Id3Metadata();
-      if (includeMetadata && (includeLyrics || track.album.trim().isEmpty)) {
-        try {
-          metadata = await Id3LyricsEmbedder.extractMetadata(file);
-        } catch (_) {
-          metadata = const Id3Metadata();
-        }
-      }
-      var lyrics = includeLyrics
-          ? track.metadataLyrics ?? metadata.lyrics
-          : null;
-      if (includeLyrics &&
-          track.metadataLyrics == null &&
-          (lyrics == null || lyrics.trim().isEmpty)) {
-        lyrics = await _readSidecarLyrics(file);
-      }
-      var album = track.album;
-      final embeddedAlbum = metadata.album?.trim();
-      if (album.trim().isEmpty &&
-          track.syncedMetadata == null &&
-          !track.metadataDirtyFields.contains('album') &&
-          embeddedAlbum != null &&
-          embeddedAlbum.isNotEmpty) {
-        album = embeddedAlbum;
-        await _updateDownloadedTrackMetadata(
-          track,
-          track.copyWith(album: embeddedAlbum),
-        );
-      }
-
-      return PlayerItem(
-        id: track.id,
-        title: track.title,
-        artist: track.artist,
-        uri: file.uri.toString(),
-        localPath: track.path,
-        coverFilePath: track.coverFilePath,
-        lyrics: lyrics,
-        album: album,
-      );
+      return _localQueueItem(track);
     } finally {
       if (!metadataReadHeld) {
         _endMetadataRead(track.path);
       }
     }
   }
+
+  PlayerItem _localQueueItem(DownloadedTrack track) => PlayerItem(
+    id: track.id,
+    title: track.title,
+    artist: track.artist,
+    uri: File(track.path).uri.toString(),
+    localPath: track.path,
+    coverFilePath: track.coverFilePath,
+    lyrics: track.metadataLyrics,
+    album: track.album,
+  );
 
   Future<String?> _readSidecarLyrics(File audioFile) async {
     final basePath = p.withoutExtension(audioFile.path);
@@ -2000,7 +1992,16 @@ extension AppControllerLibraryActions on AppController {
     }
     return _librarySearchIndexCache.putIfAbsent(
       key,
-      () => LibrarySearchIndex.fromTrack(track),
+      () => LibrarySearchIndex.fromTrack(
+        track,
+        pinyinFor: (value) {
+          final cached = _pinyinCache.entries[value];
+          if (cached != null) return cached;
+          final pinyin = LibrarySearchIndex.buildPinyin(value);
+          _pinyinCache.put(value, pinyin);
+          return pinyin;
+        },
+      ),
     );
   }
 

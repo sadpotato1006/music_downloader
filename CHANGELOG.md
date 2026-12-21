@@ -1,5 +1,20 @@
 # 更新日志
 
+## v1.7.3+43 - 2026-12-21
+
+- 新增 `.github/workflows/release.yml` 全平台统一云端发版工作流（Windows、Android、Ubuntu、Arch），支持网页端手动触发并自动生成 `qingting-update.json`、`SHA256SUMS.txt` 及 GitHub Release 草稿。
+- 各平台对外版本升级为 `1.7.3`，内部构建号递增为 `43`。
+
+## v1.7.2+42 - 2026-12-19
+
+- 修复 Android 端北科云盘扫码登录点击“个人用户登录”跳回登录页、会话残留及切换/重试导致 OAuth `state` 校验失败的问题：继续使用内嵌 `InAppWebView`，登录前自动清理旧会话 Cookie 并提供“清除会话并重试”按钮；Android 默认禁用 `useShouldOverrideUrlLoading` 异步拦截重放以避免破坏 SSO `POST` 表单与 302 跳转，默认使用手机版页面（支持右上角一键切换桌面版）；移除 `FutureBuilder` 旧 URL 竞态并按回调 URL 去重，授权交换期间遮蔽本地回调错误页；补充脱敏跳转诊断日志、加载进度条与错误/证书提示。
+- 新增中文 Material/Cupertino 本地化（`flutter_localizations`，默认 `zh_CN`）。
+- 新增桌面端全局快捷键：`Space` 播放/暂停、`Ctrl+←/→` 上一首/下一首、`Ctrl+↑/↓` 调节音量（步进 5%）、`Ctrl+1..4` 切换顶部导航页（输入文字时自动避让）。
+- 新增 `.github/workflows/ci.yml` 自动执行依赖锁校验、版本同步检查、静态分析与单元测试。
+- 修复 Windows 桌面端歌曲列表及常规字重文字字体显示异常：恢复 Windows 默认 `Segoe UI` 字体与系统回退，并在 `AppThemeScope` 中补全 `ThemeData.localize` 排版几何属性。
+- 优化本地曲库搜索与云盘同步稳定性：新增本地拼音与歌词文件索引持久化缓存；云盘同步按歌曲路径锁定文件写入、复用同步枚举结果刷新曲库，同步期间切歌及正在播放文件顺延替换更平稳。
+- 各平台对外版本统一升级为 1.7.2，内部构建号递增为 42（Android 保持原签名可覆盖安装）。
+
 ## v1.7.1+41 - 2026-11-01
 
 - 设置页按功能重新分组，软件更新独立成区，统一控件对齐与间距；删除指定副标题与导航标语，最新版本状态移至当前版本所在行。

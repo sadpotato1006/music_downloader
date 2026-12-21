@@ -4,7 +4,7 @@
 
 <h1 align="center">青听</h1>
 
-<p align="center">搜索、聆听与整理你的音乐。<br>v1.7.1 · Android · Windows · Linux</p>
+<p align="center">搜索、聆听与整理你的音乐。<br>v1.7.3 · Android · Windows · Linux</p>
 
 <p align="center">
   <a href="https://github.com/sadpotato1006/music_downloader/releases">下载</a> ·

@@ -2383,7 +2383,8 @@ void main() {
 
         expect(controller.currentQueueIndex, 0);
         expect(controller.currentItem?.lyrics, isNotEmpty);
-        expect(player.openedItem?.lyrics, controller.currentItem?.lyrics);
+        expect(player.openedItem?.lyrics, isNull);
+        expect(player.openedItem?.uri, controller.currentItem?.uri);
         expect(player.openCalls, 2);
       } finally {
         controller.dispose();
@@ -2943,6 +2944,7 @@ void main() {
         savePath: savePath,
         receivedBytes: 3,
         totalBytes: 6,
+        resumeValidator: '"range-etag"',
       ),
     ];
 
@@ -3000,6 +3002,7 @@ void main() {
         savePath: savePath,
         receivedBytes: 3,
         totalBytes: 6,
+        resumeValidator: '"range-etag"',
       ),
     ];
 
@@ -3110,6 +3113,7 @@ void main() {
           savePath: savePath,
           receivedBytes: 8,
           totalBytes: 6,
+          resumeValidator: '"old-etag"',
         ),
       ];
 
@@ -3511,6 +3515,62 @@ void main() {
       await directory.delete(recursive: true);
     }
   });
+
+  test(
+    'automatic sync reuses a local copy and imports cloud downloads',
+    () async {
+      final root = await Directory.systemTemp.createTemp('qingting-auto-sync-');
+      final client = _DownloadSyncCloudClient();
+      final otherDevice = await Directory('${root.path}/other').create();
+      final local = await Directory('${root.path}/songs').create();
+      await File('${otherDevice.path}/shared.flac').writeAsBytes([1, 2, 3]);
+      await File('${otherDevice.path}/remote.flac').writeAsBytes([4, 5, 6]);
+      await File('${local.path}/shared.flac').writeAsBytes([1, 2, 3]);
+      await File('${local.path}/unimported.flac').writeAsBytes([7, 8, 9]);
+      final seed = CloudSyncService(
+        client: client,
+        stateDirectory: Directory('${root.path}/other-state'),
+      );
+      await seed.sync(
+        cloudFolderId: 'root',
+        localDirectory: otherDevice,
+        readLocalMetadata: (_) async => null,
+      );
+      client.downloadedNames.clear();
+      final controller = AppController(
+        source: _FakeMusicSource(),
+        storage: StorageService(
+          supportDirectory: Directory('${root.path}/data'),
+        ),
+        player: _FakePlaybackService(),
+        cloudSyncService: CloudSyncService(
+          client: client,
+          stateDirectory: Directory('${root.path}/state'),
+        ),
+      );
+      controller.settings = AppSettings(
+        downloadDirectory: local.path,
+        cloudFolderId: 'root',
+      );
+      controller.cloudConnected = true;
+      try {
+        final result = await controller.syncCloud(importLocalFiles: false);
+        expect(result?.downloaded, 1);
+        expect(client.downloadedNames, isNot(contains('shared.flac')));
+        expect(controller.downloadedTracks.single.title, 'remote');
+        expect(await File('${local.path}/remote.flac').readAsBytes(), [
+          4,
+          5,
+          6,
+        ]);
+        expect(await controller.scanCurrentDownloadDirectory(), 2);
+      } finally {
+        controller.dispose();
+        await controller.flushPendingWrites();
+        await root.delete(recursive: true);
+      }
+    },
+  );
 
   test(
     'sync uploads a new download without restarting after album scan',
@@ -5806,6 +5866,7 @@ class _RecordingRetryCloudService extends CloudSyncService {
     bool Function()? shouldStop,
     Future<LocalSongMetadata?> Function(String)? readLocalMetadata,
     Set<String> deferFilePaths = const {},
+    CloudSyncLocalFiles? localFiles,
   }) async {
     retriedPaths = onlyPaths;
     reportProgress = onProgress;
@@ -5821,6 +5882,7 @@ class _DownloadSyncCloudClient extends AnyShareClient {
   final firstListStarted = Completer<void>();
   final files = <String, AnyShareFile>{};
   final content = <String, List<int>>{};
+  final downloadedNames = <String>[];
   final folders = <String, AnyShareFolder>{};
   final parents = <String, String>{};
   int revision = 0;
@@ -5877,6 +5939,7 @@ class _DownloadSyncCloudClient extends AnyShareClient {
     File destination, {
     void Function(int, int)? onProgress,
   }) async {
+    downloadedNames.add(remote.name);
     await destination.parent.create(recursive: true);
     await destination.writeAsBytes(content[remote.id]!);
   }

@@ -28,7 +28,7 @@ enum CloudSyncStage {
   uploading('上传'),
   downloading('下载'),
   savingIndex('保存同步记录'),
-  scanningLibrary('扫描当前下载目录'),
+  scanningLibrary('更新本地曲库'),
   waitingForAlbums('等待专辑写入'),
   syncingMetadata('同步歌曲信息'),
   complete('同步完成');
@@ -113,6 +113,29 @@ class CloudSyncResult {
   final List<CloudSyncFailure> failures;
   final Map<String, SyncedSongMetadata> metadataByPath;
   final int metadataUpdated;
+}
+
+/// Carries the local directory listing and committed file changes back to the
+/// library, including when a later sync step fails.
+class CloudSyncLocalFiles {
+  CloudSyncLocalFiles({this.shouldDefer, this.write});
+
+  final bool Function(String path)? shouldDefer;
+  final Future<bool> Function(String path, Future<void> Function() action)?
+  write;
+  final _installedPaths = <String>{};
+  Set<String>? _paths;
+  Set<String>? get paths => _paths;
+  Set<String> get installedPaths => _installedPaths;
+
+  void _installed(File file) {
+    _paths?.add(file.path);
+    _installedPaths.add(file.path);
+  }
+}
+
+class _LocalSongBusy implements Exception {
+  const _LocalSongBusy();
 }
 
 class CloudSyncService {
@@ -277,6 +300,7 @@ class CloudSyncService {
     bool Function()? shouldStop,
     Future<LocalSongMetadata?> Function(String relativePath)? readLocalMetadata,
     Set<String> deferFilePaths = const {},
+    CloudSyncLocalFiles? localFiles,
   }) async {
     final progress = _CloudSyncReporter(onProgress);
     progress.status(CloudSyncStage.preparing);
@@ -300,7 +324,9 @@ class CloudSyncService {
     await _walkCloud(songsFolder.id, '', remote, folders);
     onDeletionPolicyLoaded?.call(hashIndex.deletionPolicyEnabled);
     progress.status(CloudSyncStage.scanningLocal);
-    final local = await _scanLocal(localDirectory, skipPaths);
+    final listedPaths = localFiles == null ? null : <String>{};
+    final local = await _scanLocal(localDirectory, skipPaths, listedPaths);
+    localFiles?._paths = listedPaths;
     CloudSongMetadataStore? metadataStore;
     if (readLocalMetadata != null) {
       final metadataFolder = await _ensureManagedFolder(
@@ -329,6 +355,28 @@ class CloudSyncService {
     final deferredKeys = deferFilePaths
         .map((path) => p.normalize(path))
         .toSet();
+    bool shouldDefer(String path) =>
+        deferredKeys.contains(p.normalize(path)) ||
+        localFiles?.shouldDefer?.call(path) == true;
+    Future<void> writeLocal(File file, Future<void> Function() action) async {
+      final write = localFiles?.write;
+      if (write == null) {
+        await action();
+      } else if (!await write(file.path, action)) {
+        throw const _LocalSongBusy();
+      }
+    }
+
+    Future<void> install(File temp, File target, {bool replace = false}) =>
+        writeLocal(target, () async {
+          await _installDownloadedFile(temp, target, replace: replace);
+          localFiles?._installed(target);
+        });
+
+    Future<void> deleteLocal(File file) => writeLocal(file, () async {
+      await file.delete();
+      listedPaths?.remove(file.path);
+    });
     final skippedKeys = skipPaths
         .map((path) => p.normalize(path).toLowerCase())
         .toSet();
@@ -364,6 +412,7 @@ class CloudSyncService {
       allowNewDeletions: hashIndex.deletionPolicyEnabled,
       shouldStop: shouldStop,
       onlyPaths: selectedKeys,
+      deleteLocal: deleteLocal,
       onStep: (path) => progress.status(CloudSyncStage.applyingDeletions, path),
       onFailure: (path, error, stackTrace) {
         progress.fail(path, error);
@@ -423,6 +472,9 @@ class CloudSyncService {
         progress.status(CloudSyncStage.comparing, path);
         try {
           await action();
+        } on _LocalSongBusy {
+          progress.skipped++;
+          changedMetadataPaths.remove(p.join(localDirectory.path, path));
         } catch (error, stackTrace) {
           failure = error;
           failureStack = stackTrace;
@@ -478,19 +530,39 @@ class CloudSyncService {
       String path, {
       bool replace = false,
       bool atomic = true,
-    }) => progress.transfer(
-      path,
-      CloudSyncStage.downloading,
-      remote.size,
-      (onBytes) => atomic
-          ? _downloadAtomically(
-              remote,
-              target,
-              replace: replace,
-              onProgress: onBytes,
-            )
-          : client.downloadFile(remote, target, onProgress: onBytes),
-    );
+    }) => progress.transfer(path, CloudSyncStage.downloading, remote.size, (
+      onBytes,
+    ) async {
+      if (!atomic) {
+        await client.downloadFile(remote, target, onProgress: onBytes);
+        return;
+      }
+      await target.parent.create(recursive: true);
+      final temp = File('${target.path}.qingting-sync.part');
+      try {
+        await client.downloadFile(remote, temp, onProgress: onBytes);
+        await install(temp, target, replace: replace);
+      } finally {
+        if (await temp.exists()) await temp.delete();
+      }
+    });
+
+    Future<void> replaceWithConflictCopy(
+      File temp,
+      File target,
+      File conflict,
+    ) => writeLocal(target, () async {
+      await target.rename(conflict.path);
+      try {
+        await temp.rename(target.path);
+      } catch (_) {
+        await conflict.rename(target.path);
+        rethrow;
+      }
+      localFiles?._installed(target);
+      localFiles?._installed(conflict);
+    });
+
     Future<String> hash(File file, String path) {
       progress.status(CloudSyncStage.hashing, path);
       return _hashFile(file);
@@ -679,11 +751,11 @@ class CloudSyncService {
         if (localAudio == remoteAudio ||
             (baselineAudio != null && localAudio == baselineAudio)) {
           // The cloud file carries the newest tags, and possibly newer audio.
-          await _installDownloadedFile(temporary, file, replace: true);
+          await install(temporary, file, replace: true);
           result = cloudFile;
           progress.downloaded++;
         } else if (baselineAudio != null && remoteAudio == baselineAudio) {
-          await values.writeMp3(file, cover);
+          await writeLocal(file, () => values.writeMp3(file, cover));
           result = await upload(
             file,
             _parentId(remotePath, folders),
@@ -763,9 +835,7 @@ class CloudSyncService {
               metadataRecord.document.version) {
             changedMetadataPaths.add(p.join(localDirectory.path, localPath));
           }
-          if (deferredKeys.contains(
-            p.normalize(p.join(localDirectory.path, localPath)),
-          )) {
+          if (shouldDefer(p.join(localDirectory.path, localPath))) {
             final cloudTime = hashIndex.originalDownloadedAt(cloudFile.id);
             if (cloudTime != null) {
               cloudDownloadTimes[p.join(localDirectory.path, localPath)] =
@@ -879,9 +949,10 @@ class CloudSyncService {
           } else if (localChanged && !remoteChanged) {
             if (metadataRecord != null &&
                 p.extension(localPath).toLowerCase() == '.mp3') {
-              await metadataRecord.document.values.writeMp3(
+              final values = metadataRecord.document.values;
+              await writeLocal(
                 file,
-                metadataCover,
+                () => values.writeMp3(file, metadataCover),
               );
             }
             final updated = await upload(
@@ -949,11 +1020,14 @@ class CloudSyncService {
               p.join(localDirectory.path, conflictPath),
             );
             await conflictFile.parent.create(recursive: true);
-            await file.rename(conflictFile.path);
-            local.remove(localPath);
+            final temp = File('${file.path}.qingting-compare.part');
+            try {
+              await download(cloudFile, temp, originalPath, atomic: false);
+              await replaceWithConflictCopy(temp, file, conflictFile);
+            } finally {
+              if (await temp.exists()) await temp.delete();
+            }
             local[conflictPath] = conflictFile;
-            records.remove(localPath);
-            await download(cloudFile, file, originalPath);
             await _restoreDownloadTime(
               file,
               hashIndex.downloadedAtFor(cloudFile),
@@ -1013,7 +1087,12 @@ class CloudSyncService {
               // A first sync can encounter the same audio with different tags.
               // Adopt its cloud identity without creating a conflict copy.
               remoteHash = await hash(comparison, originalPath);
-              await _installDownloadedFile(comparison, file, replace: true);
+              try {
+                await install(comparison, file, replace: true);
+              } on _LocalSongBusy {
+                await comparison.delete();
+                rethrow;
+              }
               await _restoreDownloadTime(
                 file,
                 hashIndex.originalDownloadedAt(cloudFile.id),
@@ -1042,15 +1121,18 @@ class CloudSyncService {
               p.join(localDirectory.path, conflictPath),
             );
             await conflictFile.parent.create(recursive: true);
-            await file.rename(conflictFile.path);
-            local.remove(localPath);
-            local[conflictPath] = conflictFile;
-            if (comparison == null) {
-              await download(cloudFile, file, originalPath);
-              remoteHash = await hash(file, originalPath);
-            } else {
-              await comparison.rename(file.path);
+            final temp =
+                comparison ?? File('${file.path}.qingting-compare.part');
+            try {
+              if (comparison == null) {
+                await download(cloudFile, temp, originalPath, atomic: false);
+                remoteHash = await hash(temp, originalPath);
+              }
+              await replaceWithConflictCopy(temp, file, conflictFile);
+            } finally {
+              if (await temp.exists()) await temp.delete();
             }
+            local[conflictPath] = conflictFile;
             await _restoreDownloadTime(
               file,
               hashIndex.downloadedAtFor(cloudFile),
@@ -1139,10 +1221,12 @@ class CloudSyncService {
         final snapshot = readLocalMetadata == null
             ? null
             : await readLocalMetadata(relative);
+        final deferFile = shouldDefer(file.path);
         if (snapshot != null &&
             p.extension(relative).toLowerCase() == '.mp3' &&
-            !deferredKeys.contains(p.normalize(file.path))) {
-          await snapshot.values.writeMp3(file, await snapshot.loadCover());
+            !deferFile) {
+          final cover = await snapshot.loadCover();
+          await writeLocal(file, () => snapshot.values.writeMp3(file, cover));
         }
         var uploadedFile = await upload(
           file,
@@ -1179,7 +1263,7 @@ class CloudSyncService {
             prepared.$3,
             snapshot,
             acknowledgedEditId: snapshot?.editId ?? '',
-            deferred: deferredKeys.contains(p.normalize(file.path)),
+            deferred: deferFile,
           );
         }
         records[relative] = _SyncRecord.fromFile(
@@ -1196,8 +1280,7 @@ class CloudSyncService {
             await mp3AudioHash(file),
           );
         }
-        if (!deferredKeys.contains(p.normalize(file.path)) ||
-            hashIndex.hashFor(uploadedFile) == null) {
+        if (!deferFile || hashIndex.hashFor(uploadedFile) == null) {
           await _rememberHash(
             hashIndex,
             uploadedFile,
@@ -1270,6 +1353,7 @@ class CloudSyncService {
     Set<String>? onlyPaths,
     required void Function(String) onStep,
     required void Function(String, Object, StackTrace) onFailure,
+    required Future<void> Function(File) deleteLocal,
   }) async {
     final remoteById = {for (final file in remote.values) file.id: file};
     for (final marker in hashIndex.deletions) {
@@ -1316,7 +1400,7 @@ class CloudSyncService {
         if (file != null &&
             await file.length() == marker.size &&
             await _hashFile(file) == marker.sha256) {
-          await file.delete();
+          await deleteLocal(file);
           local.remove(relative);
           records.remove(relative);
           deletedLocalPaths.add(absolute);
@@ -1326,6 +1410,8 @@ class CloudSyncService {
           records.remove(relative);
           await _saveManifest(manifestFile, records);
         }
+        handledLocal.add(relative);
+      } on _LocalSongBusy {
         handledLocal.add(relative);
       } catch (error, stackTrace) {
         handledLocal.add(relative);
@@ -1438,13 +1524,15 @@ class CloudSyncService {
         if (file != null &&
             await file.length() == marker.size &&
             await _hashFile(file) == marker.sha256) {
-          await file.delete();
+          await deleteLocal(file);
           local.remove(relative);
           deletedLocalPaths.add(absolute);
         }
         records.remove(relative);
         handledLocal.add(relative);
         await _saveManifest(manifestFile, records);
+      } on _LocalSongBusy {
+        handledLocal.add(relative);
       } catch (error, stackTrace) {
         handledLocal.add(relative);
         pendingRemoteIds.add(record.remoteId);
@@ -1475,15 +1563,16 @@ class CloudSyncService {
   Future<Map<String, File>> _scanLocal(
     Directory root,
     Set<String> skipped,
+    Set<String>? listedPaths,
   ) async {
     final result = <String, File>{};
     final skippedKeys = skipped
         .map((x) => p.normalize(x).toLowerCase())
         .toSet();
     await for (final entity in root.list(recursive: true, followLinks: false)) {
-      if (entity is! File ||
-          !_isAudio(entity.path) ||
-          skippedKeys.contains(p.normalize(entity.path).toLowerCase())) {
+      if (entity is! File || !_isAudio(entity.path)) continue;
+      listedPaths?.add(entity.path);
+      if (skippedKeys.contains(p.normalize(entity.path).toLowerCase())) {
         continue;
       }
       final relative = p.relative(entity.path, from: root.path);
@@ -1528,27 +1617,16 @@ class CloudSyncService {
   String _parentId(String remotePath, Map<String, String> folders) =>
       folders[p.dirname(remotePath) == '.' ? '' : p.dirname(remotePath)]!;
 
-  Future<void> _downloadAtomically(
-    AnyShareFile remote,
-    File target, {
-    bool replace = false,
-    void Function(int, int)? onProgress,
-  }) async {
-    await target.parent.create(recursive: true);
-    final temp = File('${target.path}.qingting-sync.part');
-    await client.downloadFile(remote, temp, onProgress: onProgress);
-    await _installDownloadedFile(temp, target, replace: replace);
-  }
-
   Future<void> _installDownloadedFile(
     File temp,
     File target, {
     bool replace = false,
   }) async {
-    if (!replace || !await target.exists()) {
+    if (!await target.exists()) {
       await temp.rename(target.path);
       return;
     }
+    if (!replace) throw const _LocalSongBusy();
     final backup = File('${target.path}.qingting-sync.bak');
     if (await backup.exists()) await backup.delete();
     await target.rename(backup.path);

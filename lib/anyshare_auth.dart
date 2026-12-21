@@ -218,11 +218,9 @@ class AnyShareAuth {
         : Platform.isAndroid
         ? 'android'
         : 'linux';
-    // 原生桌面类型的登录页会把个人用户登录交给官方桌面宿主处理。
-    // 青听使用内嵌网页，必须注册为 web 才能直接跳转学校 SSO。
-    final deviceType = Platform.isWindows || Platform.isLinux
-        ? 'web'
-        : platformName;
+    // 原生桌面和 Android 客户端类型会把个人用户登录交给官方原生宿主或桥接处理。
+    // 青听全平台使用内嵌网页，必须注册为 web 才能直接跳转学校 SSO。
+    const deviceType = 'web';
     late final Response<Map<String, dynamic>> response;
     try {
       response = await _dio.post<Map<String, dynamic>>(
@@ -264,8 +262,7 @@ class AnyShareAuth {
     return client;
   }
 
-  bool _canUseClient(_OAuthClient client) =>
-      !(Platform.isWindows || Platform.isLinux) || client.clientType == 'web';
+  bool _canUseClient(_OAuthClient client) => client.clientType == 'web';
 
   String _registrationErrorMessage(DioException error) {
     final status = error.response?.statusCode;

@@ -27,6 +27,8 @@ import 'startup_work_queue.dart';
 import 'source_request_queue.dart';
 import 'id3_lyrics_embedder.dart';
 import 'library_search.dart';
+import 'library_search_cache.dart';
+import 'library_lyrics_file_index.dart';
 import 'library_query_worker.dart';
 import 'library_lyrics_search.dart';
 import 'linux_desktop_service.dart';
@@ -273,6 +275,15 @@ class AppController extends ChangeNotifier {
   String libraryQuery = '';
   LibrarySortMode librarySortMode = LibrarySortMode.downloadedAtDesc;
   final Map<String, LibrarySearchIndex> _librarySearchIndexCache = {};
+  late final _pinyinCache = LibrarySearchCache(
+    storage.librarySearchDirectory,
+    'pinyin-v1.json',
+  );
+  late final _lyricsCache = LibrarySearchCache(
+    storage.librarySearchDirectory,
+    'lyrics-v1.json',
+  );
+  late final _lyricsFileIndex = LibraryLyricsFileIndex(_lyricsCache);
   static const backgroundLibraryThreshold = 512;
   final _libraryQueryWorker = LibraryQueryWorker();
   (List<DownloadedTrack>, String, LibrarySortMode)? _requestedLibraryView;
@@ -282,6 +293,17 @@ class AppController extends ChangeNotifier {
   LibraryQueryResult? _libraryQueryResult;
   late final _libraryLyricsSearch = LibraryLyricsSearch(
     readLyrics: readDownloadedLyrics,
+    readIndexedLyrics: (track) async {
+      if (track.metadataLyrics != null) {
+        return LibrarySearch.normalize(track.metadataLyrics!);
+      }
+      if (!await _beginMetadataReadWhenAvailable(track.path)) return '';
+      try {
+        return await _lyricsFileIndex.read(track);
+      } finally {
+        _endMetadataRead(track.path);
+      }
+    },
     trackKey: (track) => _trackPathKey(track.path),
     isCurrent: (track) => identical(_downloadedTrackByPath(track.path), track),
     matchesMetadata: (track, query) =>
@@ -289,6 +311,10 @@ class AppController extends ChangeNotifier {
         ? _completedLibraryView?.$2 == query &&
               (_libraryQueryResult?.metadataPaths.contains(track.path) ?? false)
         : _librarySearchIndexFor(track).matchesNormalizedQuery(query),
+    onSearchComplete: () {
+      unawaited(_pinyinCache.flush());
+      unawaited(_lyricsCache.flush());
+    },
     onChanged: () {
       _visibleDownloadedTracksSource = null;
       _notify();
@@ -551,6 +577,10 @@ class AppController extends ChangeNotifier {
       }
       myMusic = restoredData[0] as MyMusicData;
       downloadedTracks = restoredData[1] as List<DownloadedTrack>;
+      if (downloadedTracks.isNotEmpty &&
+          downloadedTracks.length < backgroundLibraryThreshold) {
+        unawaited(_pinyinCache.load());
+      }
       if (_resolvePendingPlaylistTracks()) await _saveMyMusic();
       downloadTasks = restoredData[2] as List<DownloadTask>;
       final savedQueue = restoredData[3] as SavedPlayerQueue;
@@ -693,6 +723,8 @@ class AppController extends ChangeNotifier {
     }
 
     final pendingWrites = <Future<void>>[
+      _pinyinCache.flush(),
+      _lyricsCache.flush(),
       ?_metadataTagWriteOperation,
       _downloadedTracksSaveQueue.flush(),
       _myMusicSaveQueue.flush(),
@@ -903,6 +935,8 @@ class AppController extends ChangeNotifier {
     }
     unawaited(flushPendingWrites());
     _isDisposed = true;
+    _pinyinCache.close();
+    _lyricsCache.close();
     _startupWork.cancel();
     _songFiles.dispose();
     _libraryLyricsSearch.dispose();

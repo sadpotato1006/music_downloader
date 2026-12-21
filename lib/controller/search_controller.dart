@@ -159,7 +159,7 @@ extension AppControllerSearchActions on AppController {
       globalMessage = '已开始播放：${item.title}';
       unawaited(
         _loadOnlineLyrics(
-          item,
+          currentItem!,
           durationText: result.duration,
           playbackGeneration: generation,
         ),
@@ -198,7 +198,13 @@ extension AppControllerSearchActions on AppController {
       );
       if (!_canCommitQueueNext(generation)) return;
       final started = await _enqueueNextOrPlayWhenIdle(item);
-      unawaited(_loadOnlineLyrics(item, durationText: result.duration));
+      if (item.localPath == null) {
+        unawaited(_loadOnlineLyrics(item, durationText: result.duration));
+      } else if (started && currentItem?.uri == item.uri) {
+        unawaited(
+          _loadOnlineLyrics(currentItem!, durationText: result.duration),
+        );
+      }
       if (!_canCommitQueueNext(generation)) return;
       globalMessage = started
           ? '已开始播放：${item.title}'

@@ -378,7 +378,7 @@ extension AppControllerDownloadActions on AppController {
     try {
       // Import only reads the finished download. Its album writer waits for
       // the running sync, so importing a new song does not require its lock.
-      readHeld = _tryBeginMetadataRead(task.savePath, completedDownload: true);
+      readHeld = _tryBeginMetadataRead(task.savePath);
       if (!readHeld) {
         throw const FileSystemException('歌曲正在编辑或删除，请稍后重试保存。');
       }

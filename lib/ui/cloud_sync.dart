@@ -261,9 +261,14 @@ class _CloudLoginPage extends StatefulWidget {
 }
 
 class _CloudLoginPageState extends State<_CloudLoginPage> {
-  late Future<Uri> _url;
+  int _loginGeneration = 0;
+  Uri? _activeUrl;
+  Object? _loadError;
+  String? _handledCallbackUrl;
   bool _finishing = false;
   String? _error;
+  double _webProgress = 0;
+  bool _useDesktopUserAgent = false;
 
   @override
   void initState() {
@@ -275,29 +280,67 @@ class _CloudLoginPageState extends State<_CloudLoginPage> {
     setState(_startLogin);
   }
 
-  void _startLogin() {
-    _error = null;
-    _finishing = false;
-    _url = widget.controller.beginCloudLogin();
-    if (Platform.isLinux) unawaited(_loginOnLinux(_url));
+  void _toggleUserAgentMode() {
+    setState(() {
+      _useDesktopUserAgent = !_useDesktopUserAgent;
+      _startLogin();
+    });
   }
 
-  Future<void> _loginOnLinux(Future<Uri> request) async {
+  void _startLogin() {
+    final generation = ++_loginGeneration;
+    _activeUrl = null;
+    _loadError = null;
+    _handledCallbackUrl = null;
+    _error = null;
+    _finishing = false;
+    _webProgress = 0;
+    unawaited(_prepareLogin(generation));
+  }
+
+  Future<void> _prepareLogin(int generation) async {
     try {
-      final url = await request;
-      if (!mounted || !identical(request, _url)) return;
+      if (Platform.isAndroid) {
+        try {
+          await CookieManager.instance().deleteAllCookies();
+        } catch (error) {
+          AppLog.instance.warning(
+            'cloud_login',
+            '清理云盘登录 Cookie 失败',
+            detail: error,
+          );
+        }
+      }
+      if (!mounted || generation != _loginGeneration) return;
+      final url = await widget.controller.beginCloudLogin();
+      if (!mounted || generation != _loginGeneration) return;
+      if (Platform.isLinux) {
+        setState(() => _activeUrl = url);
+        unawaited(_loginOnLinux(url, generation));
+      } else {
+        setState(() => _activeUrl = url);
+      }
+    } catch (error) {
+      if (mounted && generation == _loginGeneration) {
+        setState(() => _loadError = error);
+      }
+    }
+  }
+
+  Future<void> _loginOnLinux(Uri url, int generation) async {
+    try {
       final callback = await LinuxDesktopService.login(
         url,
         Uri.parse(AnyShareAuth.callbackUrl),
       );
-      if (!mounted || !identical(request, _url)) return;
+      if (!mounted || generation != _loginGeneration) return;
       if (callback == null) {
         setState(() => _error = '扫码登录已取消，可点击重试重新打开。');
       } else {
         await _finish(callback);
       }
     } catch (error) {
-      if (mounted && identical(request, _url)) {
+      if (mounted && generation == _loginGeneration) {
         setState(() => _error = '无法完成扫码登录：$error');
       }
     }
@@ -305,17 +348,33 @@ class _CloudLoginPageState extends State<_CloudLoginPage> {
 
   @override
   void dispose() {
+    _loginGeneration += 1;
     if (Platform.isLinux) unawaited(LinuxDesktopService.cancelLogin());
     super.dispose();
   }
 
+  void _logNavigation(String event, Uri? uri, {Object? detail}) {
+    final target = uri == null ? '(null)' : sanitizeCloudLoginUrlForLog(uri);
+    final suffix = detail == null ? '' : ' $detail';
+    AppLog.instance.info('cloud_login', event, detail: '$target$suffix');
+  }
+
   Future<void> _finish(Uri uri) async {
-    if (_finishing) return;
+    final raw = uri.toString();
+    if (_finishing || _handledCallbackUrl == raw) return;
     _finishing = true;
+    _handledCallbackUrl = raw;
+    if (mounted) setState(() {});
+    _logNavigation('命中授权回调', uri);
     try {
       await widget.controller.finishCloudLogin(uri);
       if (mounted) Navigator.of(context).pop(true);
     } catch (error) {
+      AppLog.instance.warning(
+        'cloud_login',
+        '完成云盘登录失败',
+        detail: error,
+      );
       if (mounted) setState(() => _error = '$error');
       _finishing = false;
     }
@@ -323,99 +382,273 @@ class _CloudLoginPageState extends State<_CloudLoginPage> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('扫码登录')),
-    body: FutureBuilder<Uri>(
-      future: _url,
-      builder: (context, snapshot) {
-        if (snapshot.hasError) {
-          return Center(
-            child: Padding(
-              padding: const EdgeInsets.all(24),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text('无法打开云盘登录页：${snapshot.error}'),
-                  const SizedBox(height: 16),
-                  FilledButton(onPressed: _retry, child: const Text('重试')),
-                ],
-              ),
+    appBar: AppBar(
+      title: const Text('扫码登录'),
+      actions: [
+        if (Platform.isAndroid)
+          IconButton(
+            tooltip: _useDesktopUserAgent ? '切换为手机版页面' : '切换为桌面版页面',
+            icon: Icon(
+              _useDesktopUserAgent ? Icons.smartphone : Icons.desktop_windows,
             ),
-          );
-        }
-        final url = snapshot.data;
-        if (url == null) {
-          return const Center(child: CircularProgressIndicator());
-        }
-        if (Platform.isLinux) {
-          return Center(
-            child: Padding(
-              padding: const EdgeInsets.all(24),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const Icon(Icons.qr_code_2, size: 64),
-                  const SizedBox(height: 16),
-                  Text(
-                    _finishing ? '正在保存云盘授权…' : '请在青听的扫码登录窗口中点击“个人用户登录”，再用微信扫码。',
+            onPressed: _finishing ? null : _toggleUserAgentMode,
+          ),
+        if (!Platform.isLinux)
+          IconButton(
+            tooltip: '清除会话并重试',
+            icon: const Icon(Icons.refresh),
+            onPressed: _finishing ? null : _retry,
+          ),
+      ],
+    ),
+    body: _buildBody(context),
+  );
+
+  Widget _buildBody(BuildContext context) {
+    if (_loadError != null) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text('无法打开云盘登录页：$_loadError'),
+              const SizedBox(height: 16),
+              FilledButton(onPressed: _retry, child: const Text('重试')),
+            ],
+          ),
+        ),
+      );
+    }
+    final url = _activeUrl;
+    if (url == null) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    if (Platform.isLinux) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.qr_code_2, size: 64),
+              const SizedBox(height: 16),
+              Text(
+                _finishing ? '正在保存云盘授权…' : '请在青听的扫码登录窗口中点击“个人用户登录”，再用微信扫码。',
+              ),
+              if (_error != null) ...[
+                const SizedBox(height: 12),
+                Text(
+                  _error!,
+                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                ),
+                const SizedBox(height: 16),
+                FilledButton(onPressed: _retry, child: const Text('重试')),
+              ] else ...[
+                const SizedBox(height: 16),
+                const CircularProgressIndicator(),
+              ],
+            ],
+          ),
+        ),
+      );
+    }
+    final isAndroid = Platform.isAndroid;
+    final useDesktopUa = isAndroid && _useDesktopUserAgent;
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.all(12),
+          child: Text(
+            _finishing
+                ? '正在保存云盘授权…'
+                : isAndroid
+                ? '点击“个人用户登录”，使用短信验证码、账号密码或微信完成北科云盘授权。'
+                : '点击“个人用户登录”，再用微信扫描二维码完成北科云盘授权。',
+          ),
+        ),
+        if (_webProgress < 1 && !_finishing)
+          LinearProgressIndicator(value: _webProgress),
+        if (_error != null)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    _error!,
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.error,
+                    ),
                   ),
-                  if (_error != null) ...[
-                    const SizedBox(height: 12),
-                    Text(
-                      _error!,
-                      style: TextStyle(
-                        color: Theme.of(context).colorScheme.error,
+                ),
+                const SizedBox(width: 8),
+                FilledButton(onPressed: _retry, child: const Text('重试')),
+              ],
+            ),
+          ),
+        Expanded(
+          child: Stack(
+            children: [
+              KeyedSubtree(
+                key: ValueKey('$_loginGeneration:$url'),
+                child: InAppWebView(
+                  initialUrlRequest: URLRequest(url: WebUri(url.toString())),
+                  initialSettings: InAppWebViewSettings(
+                    // Android 禁用 shouldOverrideUrlLoading 异步拦截重放，
+                    // 避免破坏北科 SSO 登录后的 POST 表单和 302 跳转。
+                    useShouldOverrideUrlLoading: !isAndroid,
+                    javaScriptCanOpenWindowsAutomatically: true,
+                    supportMultipleWindows: false,
+                    domStorageEnabled: true,
+                    databaseEnabled: true,
+                    thirdPartyCookiesEnabled: true,
+                    useWideViewPort: true,
+                    loadWithOverviewMode: true,
+                    supportZoom: true,
+                    builtInZoomControls: true,
+                    displayZoomControls: false,
+                    mixedContentMode:
+                        MixedContentMode.MIXED_CONTENT_COMPATIBILITY_MODE,
+                    userAgent: useDesktopUa ? cloudLoginDesktopUserAgent : '',
+                    preferredContentMode: useDesktopUa
+                        ? UserPreferredContentMode.DESKTOP
+                        : UserPreferredContentMode.RECOMMENDED,
+                  ),
+                  onProgressChanged: (webController, progress) {
+                    if (mounted) {
+                      setState(() => _webProgress = progress / 100);
+                    }
+                  },
+                  onCreateWindow: (webController, createWindowAction) async {
+                    final next = createWindowAction.request.url;
+                    final nextUri = next == null
+                        ? null
+                        : Uri.tryParse(next.toString());
+                    if (nextUri != null) {
+                      if (isCloudLoginCallbackUri(nextUri)) {
+                        unawaited(_finish(nextUri));
+                      } else {
+                        _logNavigation('页面请求新窗口', nextUri);
+                        await webController.loadUrl(
+                          urlRequest: createWindowAction.request,
+                        );
+                      }
+                    }
+                    return false;
+                  },
+                  shouldOverrideUrlLoading: isAndroid
+                      ? null
+                      : (webController, action) async {
+                          final next = action.request.url;
+                          final nextUri = next == null
+                              ? null
+                              : Uri.tryParse(next.toString());
+                          if (isCloudLoginCallbackUri(nextUri)) {
+                            unawaited(_finish(nextUri!));
+                            return NavigationActionPolicy.CANCEL;
+                          }
+                          return NavigationActionPolicy.ALLOW;
+                        },
+                  onLoadStart: (webController, next) {
+                    final nextUri = next == null
+                        ? null
+                        : Uri.tryParse(next.toString());
+                    if (isCloudLoginCallbackUri(nextUri)) {
+                      unawaited(webController.stopLoading());
+                      unawaited(_finish(nextUri!));
+                      return;
+                    }
+                    _logNavigation('开始加载', nextUri);
+                  },
+                  onLoadStop: (webController, next) {
+                    final nextUri = next == null
+                        ? null
+                        : Uri.tryParse(next.toString());
+                    _logNavigation('加载完成', nextUri);
+                  },
+                  onUpdateVisitedHistory: (webController, next, isReload) {
+                    final nextUri = next == null
+                        ? null
+                        : Uri.tryParse(next.toString());
+                    if (isCloudLoginCallbackUri(nextUri)) {
+                      unawaited(webController.stopLoading());
+                      unawaited(_finish(nextUri!));
+                    }
+                  },
+                  onReceivedError: (webController, request, error) {
+                    final nextUri = Uri.tryParse(request.url.toString());
+                    if (isCloudLoginCallbackUri(nextUri)) {
+                      unawaited(_finish(nextUri!));
+                      return;
+                    }
+                    if (request.isForMainFrame == true) {
+                      _logNavigation(
+                        '加载失败',
+                        nextUri,
+                        detail: 'type=${error.type}',
+                      );
+                      if (mounted) {
+                        setState(() {
+                          _error = '页面加载失败（${error.type}）：${error.description}';
+                        });
+                      }
+                    }
+                  },
+                  onReceivedHttpError: (webController, request, response) {
+                    final status = response.statusCode ?? 0;
+                    if (request.isForMainFrame == true && status >= 400) {
+                      final nextUri = Uri.tryParse(request.url.toString());
+                      _logNavigation(
+                        'HTTP 错误',
+                        nextUri,
+                        detail: 'status=$status',
+                      );
+                      if (mounted) {
+                        setState(() {
+                          _error = '服务器返回错误（HTTP $status）';
+                        });
+                      }
+                    }
+                  },
+                  onReceivedServerTrustAuthRequest:
+                      (webController, challenge) async {
+                        AppLog.instance.warning(
+                          'cloud_login',
+                          '安全证书校验失败',
+                          detail: challenge.protectionSpace.host,
+                        );
+                        if (mounted) {
+                          setState(() => _error = '安全证书校验失败，已阻止不安全的连接');
+                        }
+                        return ServerTrustAuthResponse(
+                          action: ServerTrustAuthResponseAction.CANCEL,
+                        );
+                      },
+                ),
+              ),
+              if (_finishing)
+                Positioned.fill(
+                  child: ColoredBox(
+                    color: Theme.of(context).colorScheme.surface,
+                    child: const Center(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          CircularProgressIndicator(),
+                          SizedBox(height: 16),
+                          Text('正在保存云盘授权…'),
+                        ],
                       ),
                     ),
-                    const SizedBox(height: 16),
-                    FilledButton(onPressed: _retry, child: const Text('重试')),
-                  ] else ...[
-                    const SizedBox(height: 16),
-                    const CircularProgressIndicator(),
-                  ],
-                ],
-              ),
-            ),
-          );
-        }
-        return Column(
-          children: [
-            const Padding(
-              padding: EdgeInsets.all(12),
-              child: Text('点击“个人用户登录”，再用微信扫描二维码完成北科云盘授权。'),
-            ),
-            if (_error != null)
-              Text(
-                _error!,
-                style: TextStyle(color: Theme.of(context).colorScheme.error),
-              ),
-            Expanded(
-              child: InAppWebView(
-                initialUrlRequest: URLRequest(url: WebUri(url.toString())),
-                initialSettings: InAppWebViewSettings(
-                  useShouldOverrideUrlLoading: true,
+                  ),
                 ),
-                shouldOverrideUrlLoading: (webController, action) async {
-                  final next = action.request.url;
-                  if (next != null &&
-                      next.toString().startsWith(AnyShareAuth.callbackUrl)) {
-                    unawaited(_finish(Uri.parse(next.toString())));
-                    return NavigationActionPolicy.CANCEL;
-                  }
-                  return NavigationActionPolicy.ALLOW;
-                },
-                onLoadStart: (webController, next) {
-                  if (next != null &&
-                      next.toString().startsWith(AnyShareAuth.callbackUrl)) {
-                    unawaited(_finish(Uri.parse(next.toString())));
-                  }
-                },
-              ),
-            ),
-          ],
-        );
-      },
-    ),
-  );
+            ],
+          ),
+        ),
+      ],
+    );
+  }
 }
 
 class _CloudFolderPicker extends StatefulWidget {

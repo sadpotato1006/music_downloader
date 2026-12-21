@@ -8,6 +8,7 @@ import 'package:flutter/material.dart' hide RepeatMode;
 import 'package:flutter/rendering.dart' show ScrollDirection;
 import 'package:flutter/services.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:path/path.dart' as p;
 
@@ -26,6 +27,7 @@ import 'ui/components.dart';
 
 export 'ui/theme.dart' show qingTingTheme;
 import 'app_log.dart';
+import 'cloud_login_helpers.dart';
 import 'cloud_sync_service.dart' show CloudSyncProgress;
 import 'desktop_lyrics_service.dart';
 import 'gequbao_source.dart';
@@ -197,6 +199,9 @@ class _QingTingAppState extends State<QingTingApp> with WidgetsBindingObserver {
       child: MaterialApp(
         debugShowCheckedModeBanner: false,
         title: '青听',
+        locale: const Locale('zh', 'CN'),
+        supportedLocales: const [Locale('zh', 'CN'), Locale('en', 'US')],
+        localizationsDelegates: GlobalMaterialLocalizations.delegates,
         builder: (context, child) =>
             AppThemeScope(theme: controller.preferences.theme, child: child!),
         theme: qingTingTheme(),
@@ -280,9 +285,14 @@ class _StartupStatusPage extends StatelessWidget {
 }
 
 class HomeShell extends StatefulWidget {
-  const HomeShell({super.key, required this.controller});
+  const HomeShell({
+    super.key,
+    required this.controller,
+    this.enableDesktopShortcuts,
+  });
 
   final AppController controller;
+  final bool? enableDesktopShortcuts;
 
   @override
   State<HomeShell> createState() => _HomeShellState();
@@ -296,8 +306,91 @@ class _HomeShellState extends State<HomeShell> {
   Timer? _toastTimer;
   final _toastMessage = ValueNotifier<String?>(null);
   String? _scheduledToastMessage;
+  bool _shortcutsRegistered = false;
 
   AppController get controller => widget.controller;
+
+  bool get _desktopShortcutsEnabled =>
+      widget.enableDesktopShortcuts ??
+      (Platform.isWindows || Platform.isLinux || Platform.isMacOS);
+
+  void _syncShortcutRegistration() {
+    final shouldRegister = _desktopShortcutsEnabled;
+    if (shouldRegister && !_shortcutsRegistered) {
+      HardwareKeyboard.instance.addHandler(_handleDesktopKeyEvent);
+      _shortcutsRegistered = true;
+    } else if (!shouldRegister && _shortcutsRegistered) {
+      HardwareKeyboard.instance.removeHandler(_handleDesktopKeyEvent);
+      _shortcutsRegistered = false;
+    }
+  }
+
+  bool _isEditingText() {
+    final primaryContext = FocusManager.instance.primaryFocus?.context;
+    if (primaryContext == null) return false;
+    if (primaryContext.widget is EditableText) return true;
+    return primaryContext.findAncestorWidgetOfExactType<EditableText>() != null;
+  }
+
+  bool _handleDesktopKeyEvent(KeyEvent event) {
+    if (!mounted || !_desktopShortcutsEnabled) return false;
+    final route = ModalRoute.of(context);
+    if (route != null && !route.isCurrent) return false;
+    if (_isEditingText()) return false;
+
+    final isDown = event is KeyDownEvent;
+    final isRepeat = event is KeyRepeatEvent;
+    if (!isDown && !isRepeat) return false;
+
+    final keyboard = HardwareKeyboard.instance;
+    final key = event.logicalKey;
+
+    if (keyboard.isAltPressed || keyboard.isMetaPressed) return false;
+
+    if (!keyboard.isControlPressed) {
+      if (isDown && key == LogicalKeyboardKey.space) {
+        if (controller.currentItem != null || controller.queue.isNotEmpty) {
+          unawaited(controller.togglePlayPause());
+          return true;
+        }
+      }
+      return false;
+    }
+
+    if (key == LogicalKeyboardKey.arrowUp) {
+      final current = controller.settings?.volume ?? 100;
+      unawaited(controller.setVolume((current + 5).clamp(0, 100).toDouble()));
+      return true;
+    }
+    if (key == LogicalKeyboardKey.arrowDown) {
+      final current = controller.settings?.volume ?? 100;
+      unawaited(controller.setVolume((current - 5).clamp(0, 100).toDouble()));
+      return true;
+    }
+
+    if (!isDown) return false;
+
+    if (key == LogicalKeyboardKey.arrowLeft) {
+      unawaited(controller.playPrevious());
+      return true;
+    }
+    if (key == LogicalKeyboardKey.arrowRight) {
+      unawaited(controller.playNext());
+      return true;
+    }
+    final tabIndex = switch (key) {
+      LogicalKeyboardKey.digit1 => 0,
+      LogicalKeyboardKey.digit2 => 1,
+      LogicalKeyboardKey.digit3 => 2,
+      LogicalKeyboardKey.digit4 => 3,
+      _ => null,
+    };
+    if (tabIndex != null) {
+      controller.selectIndex(tabIndex);
+      return true;
+    }
+    return false;
+  }
 
   @override
   void initState() {
@@ -305,6 +398,7 @@ class _HomeShellState extends State<HomeShell> {
     _pageController = PageController(initialPage: controller.selectedIndex);
     _selectedPageTarget = controller.selectedIndex;
     controller.addListener(_handleControllerChanged);
+    _syncShortcutRegistration();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
         _scheduleGlobalMessage();
@@ -315,6 +409,7 @@ class _HomeShellState extends State<HomeShell> {
   @override
   void didUpdateWidget(covariant HomeShell oldWidget) {
     super.didUpdateWidget(oldWidget);
+    _syncShortcutRegistration();
     if (oldWidget.controller == widget.controller) {
       return;
     }
@@ -326,6 +421,10 @@ class _HomeShellState extends State<HomeShell> {
 
   @override
   void dispose() {
+    if (_shortcutsRegistered) {
+      HardwareKeyboard.instance.removeHandler(_handleDesktopKeyEvent);
+      _shortcutsRegistered = false;
+    }
     _toastTimer?.cancel();
     _toastMessage.dispose();
     controller.removeListener(_handleControllerChanged);

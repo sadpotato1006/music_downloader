@@ -9,7 +9,7 @@ extension AppControllerCloudSyncActions on AppController {
       if (cloudConnected &&
           settings?.cloudSyncEnabled == true &&
           settings!.cloudFolderId.isNotEmpty) {
-        await syncCloud();
+        await syncCloud(importLocalFiles: false);
       }
     } catch (error, stackTrace) {
       cloudSyncError = '云盘登录状态恢复失败：$error';
@@ -164,6 +164,7 @@ extension AppControllerCloudSyncActions on AppController {
   Future<CloudSyncResult?> syncCloud({
     bool preferLocalOrder = false,
     Set<String>? onlyPaths,
+    bool importLocalFiles = true,
   }) {
     final running = _cloudSyncOperation;
     if (running != null) return running;
@@ -172,6 +173,7 @@ extension AppControllerCloudSyncActions on AppController {
         _runCloudSync(
           preferLocalOrder: preferLocalOrder,
           onlyPaths: onlyPaths,
+          importLocalFiles: importLocalFiles,
         ).whenComplete(() {
           if (identical(_cloudSyncOperation, operation)) {
             _cloudSyncOperation = null;
@@ -184,6 +186,7 @@ extension AppControllerCloudSyncActions on AppController {
   Future<CloudSyncResult?> _runCloudSync({
     bool preferLocalOrder = false,
     Set<String>? onlyPaths,
+    required bool importLocalFiles,
   }) async {
     final batch = _libraryBatchOperation;
     if (batch != null) await batch;
@@ -211,6 +214,36 @@ extension AppControllerCloudSyncActions on AppController {
       stage: CloudSyncStage.preparing,
     );
     _notify();
+    final directory = Directory(current.downloadDirectory);
+    final localFiles = CloudSyncLocalFiles(
+      shouldDefer: _isTrackLoadedInPlayer,
+      write: (path, action) async {
+        final key = _trackPathKey(path);
+        if (_isTrackLoadedInPlayer(path) ||
+            _unfinishedDownloadPaths().contains(key) ||
+            !_songFiles.trySyncWrite(key)) {
+          return false;
+        }
+        try {
+          await action();
+          return true;
+        } finally {
+          _songFiles.endWrite(key);
+        }
+      },
+    );
+    Future<void> refreshLibrary() async {
+      await _libraryScanOperation;
+      if (_isDisposed) return;
+      final paths = localFiles.paths;
+      if (paths == null && !importLocalFiles) return;
+      await _refreshDownloadDirectory(
+        scannedDirectory: directory,
+        scannedPaths: paths,
+        importPaths: importLocalFiles ? null : localFiles.installedPaths,
+      );
+    }
+
     var scannedLibrary = false;
     try {
       final albumMatch = _activeAutomaticAlbumMatch;
@@ -234,7 +267,7 @@ extension AppControllerCloudSyncActions on AppController {
       final result = await cloudSyncService.sync(
         shouldStop: () => _preparingToExit,
         cloudFolderId: current.cloudFolderId,
-        localDirectory: Directory(current.downloadDirectory),
+        localDirectory: directory,
         skipPaths: _unfinishedDownloadPaths(),
         preferLocalOrder: preferLocalOrder,
         onlyPaths: onlyPaths,
@@ -244,10 +277,7 @@ extension AppControllerCloudSyncActions on AppController {
               _downloadedTrackByPath(p.join(current.downloadDirectory, path));
           return track == null ? null : await _localSongMetadata(track);
         },
-        deferFilePaths: {
-          for (final track in metadataTracks.values)
-            if (_isTrackLoadedInPlayer(track.path)) track.path,
-        },
+        localFiles: localFiles,
         downloadedAtByPath: {
           for (final track in downloadedTracks)
             if (p.isWithin(current.downloadDirectory, track.path))
@@ -286,16 +316,12 @@ extension AppControllerCloudSyncActions on AppController {
         total: progress?.total ?? 0,
         uploaded: result.uploaded,
         downloaded: result.downloaded,
-        current: '扫描当前下载目录',
+        current: '更新本地曲库',
         stage: CloudSyncStage.scanningLibrary,
         failed: result.failures.length,
       );
       _notify();
-      // A manual scan may predate the sync's downloads and deletions. Wait for
-      // it, then take a fresh directory snapshot for this completed sync.
-      _songFiles.finishSyncFileChanges();
-      await _libraryScanOperation;
-      await scanCurrentDownloadDirectory();
+      await refreshLibrary();
       scannedLibrary = true;
       await _applySyncedSongMetadata(result.metadataByPath);
       final restoredTimes = result.downloadedAtByPath.map(
@@ -338,13 +364,9 @@ extension AppControllerCloudSyncActions on AppController {
       _notify();
       return null;
     } finally {
-      // The service has returned (or failed), so no sync file mutations remain.
-      // Recovery scanning must not keep playback locked either.
-      _songFiles.finishSyncFileChanges();
       try {
         if (!scannedLibrary && !_isDisposed) {
-          await _libraryScanOperation;
-          await scanCurrentDownloadDirectory();
+          await refreshLibrary();
         }
       } catch (error, stackTrace) {
         AppLog.instance.error(

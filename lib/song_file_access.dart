@@ -9,7 +9,6 @@ class SongFileAccess {
   final Set<String> _deletions = {};
   Completer<void> _changed = Completer<void>();
   bool _syncing = false;
-  bool _syncFilesStable = false;
   bool _closed = false;
   int _deletionRevision = 0;
   int get deletionRevision => _deletionRevision;
@@ -19,11 +18,8 @@ class SongFileAccess {
   bool isWriting(String key) => _writers.contains(key);
   bool isDeleting(String key) => _deletions.contains(key);
 
-  bool tryRead(String key, {bool completedDownload = false}) {
-    if (_closed ||
-        (_syncing && !_syncFilesStable && !completedDownload) ||
-        isWriting(key) ||
-        isDeleting(key)) {
+  bool tryRead(String key) {
+    if (_closed || isWriting(key) || isDeleting(key)) {
       return false;
     }
     _readers[key] = (_readers[key] ?? 0) + 1;
@@ -49,7 +45,14 @@ class SongFileAccess {
   }
 
   bool tryWrite(String key) {
-    if (_closed || _syncing || isReading(key) || isDeleting(key)) return false;
+    if (_syncing) return false;
+    return _tryWrite(key);
+  }
+
+  bool trySyncWrite(String key) => _syncing && _tryWrite(key);
+
+  bool _tryWrite(String key) {
+    if (_closed || isReading(key) || isDeleting(key)) return false;
     return _writers.add(key);
   }
 
@@ -73,31 +76,19 @@ class SongFileAccess {
     _signal();
   }
 
-  /// Prevents new local work before waiting for existing operations to finish.
-  /// A download imported by sync itself may still use completedDownload reads.
+  /// Prevents independent writes while sync builds and applies its file plan.
   Future<bool> beginSync() async {
     if (_closed) return false;
     if (_syncing) throw StateError('A file sync is already active');
     _syncing = true;
-    _syncFilesStable = false;
-    while (!_closed &&
-        (_readers.isNotEmpty || _writers.isNotEmpty || _deletions.isNotEmpty)) {
+    while (!_closed && (_writers.isNotEmpty || _deletions.isNotEmpty)) {
       await _changed.future;
     }
     return !_closed;
   }
 
-  /// Sync has finished changing audio files. Playback may resume while the
-  /// library is scanned and reconciled; local writes still wait for endSync.
-  void finishSyncFileChanges() {
-    if (!_syncing) return;
-    _syncFilesStable = true;
-    _signal();
-  }
-
   void endSync() {
     _syncing = false;
-    _syncFilesStable = false;
     _signal();
   }
 

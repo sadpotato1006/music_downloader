@@ -18,28 +18,39 @@ extension AppControllerPlaybackActions on AppController {
     if (shuffle) {
       ordered.shuffle(_shuffleRandom);
     }
-    final resolvedItems = await mapWithConcurrency(
-      ordered,
-      (track) => _playerItemFromDownloadedTrack(
-        track,
-        includeLyrics: false,
-        includeMetadata: false,
-        showMissingMessage: false,
-        shouldRun: () => _canCommitPlaybackRequest(generation),
-      ),
-      maxConcurrent: 8,
-    );
-    final items = resolvedItems.whereType<PlayerItem>().toList();
-    if (!_canCommitPlaybackRequest(generation)) return;
-    if (items.isEmpty) {
-      globalMessage = '没有可播放的歌曲，请检查本地文件是否存在';
-      _notify();
-      return;
+    for (var i = 0; i < ordered.length; i++) {
+      final path = ordered[i].path;
+      if (!await _beginMetadataReadWhenAvailable(path)) {
+        if (!_canCommitPlaybackRequest(generation)) return;
+        continue;
+      }
+      try {
+        if (!_canCommitPlaybackRequest(generation)) return;
+        final first = await _playerItemFromDownloadedTrack(
+          ordered[i],
+          metadataReadHeld: true,
+          showMissingMessage: false,
+        );
+        if (!_canCommitPlaybackRequest(generation)) return;
+        if (first == null) continue;
+        queue = [
+          first,
+          for (final track in ordered.skip(i + 1)) _localQueueItem(track),
+        ];
+        currentQueueIndex = 0;
+        shuffleEnabled = shuffle;
+        await _playQueueAt(0, generation, metadataReadHeld: true);
+        return;
+      } finally {
+        _endMetadataRead(path);
+        if (_canCommitPlaybackRequest(generation) &&
+            currentItem?.localPath == path) {
+          unawaited(_captureCurrentTrackDuration());
+        }
+      }
     }
-    queue = items;
-    currentQueueIndex = 0;
-    shuffleEnabled = shuffle;
-    await _playQueueAt(0, generation);
+    globalMessage = '没有可播放的歌曲，请检查本地文件是否存在';
+    _notify();
   }
 
   Future<void> playQueueAt(int index) async {
@@ -80,71 +91,92 @@ extension AppControllerPlaybackActions on AppController {
     int index,
     int generation, {
     bool metadataReadHeld = false,
+    int step = 1,
   }) async {
-    if (!_canCommitPlaybackRequest(generation) ||
-        index < 0 ||
-        index >= queue.length) {
-      return;
-    }
-    final requestedItem = queue[index];
-    final localPath = requestedItem.localPath;
-    final acquiredRead =
-        localPath == null ||
-        metadataReadHeld ||
-        await _beginMetadataReadWhenAvailable(localPath);
-    if (!acquiredRead) {
-      return;
-    }
-    var didOpen = false;
-    try {
-      if (!_canCommitPlaybackRequest(generation)) return;
-      final hydrated = await _hydrateQueueItemForPlayback(requestedItem);
-      if (_isDisposed || generation != _playbackRequestGeneration) {
+    final missing = <PlayerItem>{};
+    while (_canCommitPlaybackRequest(generation) &&
+        index >= 0 &&
+        index < queue.length) {
+      final requested = queue[index];
+      final path = requested.localPath;
+      if (path != null &&
+          !metadataReadHeld &&
+          !await _beginMetadataReadWhenAvailable(path)) {
         return;
       }
-      // The queue may have moved, removed or updated this item during I/O.
-      final targetIndex = queue.indexWhere(
-        (item) => item.id == requestedItem.id && item.uri == requestedItem.uri,
-      );
-      if (targetIndex < 0) return;
-      final latestItem = queue[targetIndex];
-      final item = identical(latestItem, requestedItem)
-          ? hydrated
-          : latestItem.copyWith(
-              lyrics: (latestItem.lyrics?.trim().isEmpty ?? true)
-                  ? hydrated.lyrics
-                  : latestItem.lyrics,
-              album: latestItem.album.trim().isEmpty
-                  ? hydrated.album
-                  : latestItem.album,
+      var didOpen = false;
+      try {
+        final exists = await (path == null || metadataReadHeld
+            ? Future.value(true)
+            : File(path).exists());
+        if (!_canCommitPlaybackRequest(generation)) return;
+        var at = index < queue.length && identical(queue[index], requested)
+            ? index
+            : queue.indexWhere(
+                (item) => item.id == requested.id && item.uri == requested.uri,
+              );
+        if (at < 0) return;
+        if (!exists) {
+          missing.add(queue[at]);
+          index = (at + step) % queue.length;
+          if (missing.contains(queue[index])) {
+            globalMessage = '没有可播放的歌曲，请检查本地文件是否存在';
+            _notify();
+            return;
+          }
+          continue;
+        }
+
+        final item = queue[at];
+        if (missing.isNotEmpty) {
+          queue = queue.where((entry) => !missing.contains(entry)).toList();
+          at = queue.indexOf(item);
+        }
+        currentQueueIndex = at;
+        _notify();
+        unawaited(_syncAndroidMediaControls(force: true));
+        await _runPlaybackMutation(() async {
+          if (!_isCurrentPlaybackRequest(generation, item)) return;
+          await player.open(item);
+          didOpen = _isCurrentPlaybackRequest(generation, item);
+        });
+        if (!didOpen || !_isCurrentPlaybackRequest(generation, item)) return;
+        _notify();
+        if (path != null) {
+          final hydrated = await _hydrateQueueItemForPlayback(item);
+          if (!_isCurrentPlaybackRequest(generation, item)) return;
+          final latest = currentItem!;
+          if (!identical(item, hydrated) && identical(latest, item)) {
+            queue = List.of(queue)..[currentQueueIndex] = hydrated;
+            _notify();
+            unawaited(_syncAndroidMediaControls(force: true));
+          }
+          final track = _downloadedTrackByPath(path);
+          if (track != null &&
+              track.album.isEmpty &&
+              hydrated.album.isNotEmpty &&
+              track.syncedMetadata == null &&
+              !track.metadataDirtyFields.contains('album')) {
+            await _updateDownloadedTrackMetadata(
+              track,
+              track.copyWith(album: hydrated.album),
             );
-      if (!identical(latestItem, item)) {
-        queue = List<PlayerItem>.from(queue)..[targetIndex] = item;
-      }
-      currentQueueIndex = targetIndex;
-      _notify();
-      unawaited(_syncAndroidMediaControls(force: true));
-      await _runPlaybackMutation(() async {
+          }
+        }
         if (!_isCurrentPlaybackRequest(generation, item)) return;
-        await player.open(item);
-        didOpen = _isCurrentPlaybackRequest(generation, item);
-      });
-      if (!didOpen || !_isCurrentPlaybackRequest(generation, item)) return;
-      _notify();
-      await _saveQueueStateAfterPlaybackStarts();
-      if (!_isCurrentPlaybackRequest(generation, item)) return;
-      await _recordRecentPlayback(item);
-    } finally {
-      if (localPath != null && !metadataReadHeld) {
-        _endMetadataRead(localPath);
-      }
-      if (didOpen &&
-          localPath != null &&
-          !_metadataReadInProgress(_trackPathKey(localPath))) {
-        unawaited(_captureCurrentTrackDuration());
-      }
-      if (didOpen) {
-        _scheduleMetadataTagWrites();
+        await _saveQueueStateAfterPlaybackStarts();
+        if (_isCurrentPlaybackRequest(generation, item)) {
+          await _recordRecentPlayback(currentItem!);
+        }
+        return;
+      } finally {
+        if (path != null && !metadataReadHeld) _endMetadataRead(path);
+        if (didOpen) {
+          if (path != null && !_metadataReadInProgress(_trackPathKey(path))) {
+            unawaited(_captureCurrentTrackDuration());
+          }
+          _scheduleMetadataTagWrites();
+        }
       }
     }
   }
@@ -237,9 +269,13 @@ extension AppControllerPlaybackActions on AppController {
       return;
     }
     if (currentQueueIndex > 0) {
-      await playQueueAt(currentQueueIndex - 1);
+      await _playQueueAt(
+        currentQueueIndex - 1,
+        _beginPlaybackRequest(),
+        step: -1,
+      );
     } else if (repeatMode == RepeatMode.all) {
-      await playQueueAt(queue.length - 1);
+      await _playQueueAt(queue.length - 1, _beginPlaybackRequest(), step: -1);
     }
   }
 
@@ -610,9 +646,6 @@ extension AppControllerPlaybackActions on AppController {
       return item;
     }
     final file = File(localPath);
-    if (!await file.exists()) {
-      return item;
-    }
     final libraryTrack = _downloadedTrackByPath(localPath);
     if (libraryTrack?.metadataLyrics != null) {
       return item.copyWith(
@@ -626,10 +659,20 @@ extension AppControllerPlaybackActions on AppController {
       );
     }
     Id3Metadata metadata = const Id3Metadata();
-    try {
-      metadata = await Id3LyricsEmbedder.extractMetadata(file);
-    } catch (_) {
-      metadata = const Id3Metadata();
+    final needsAlbum =
+        item.album.trim().isEmpty &&
+        libraryTrack?.syncedMetadata == null &&
+        !(libraryTrack?.metadataDirtyFields.contains('album') ?? false);
+    if (p.extension(localPath).toLowerCase() == '.mp3' &&
+        (needsAlbum || (item.lyrics?.isEmpty ?? true))) {
+      try {
+        metadata = await Id3LyricsEmbedder.extractMetadata(
+          file,
+          includeCover: false,
+        );
+      } catch (_) {
+        // Malformed or unreadable tags do not interrupt playback.
+      }
     }
     var lyrics = item.lyrics;
     if (lyrics == null || lyrics.trim().isEmpty) {
@@ -637,11 +680,10 @@ extension AppControllerPlaybackActions on AppController {
     }
     final embeddedAlbum = metadata.album?.trim();
     final album =
-        item.album.trim().isEmpty &&
-            embeddedAlbum != null &&
-            embeddedAlbum.isNotEmpty
+        needsAlbum && embeddedAlbum != null && embeddedAlbum.isNotEmpty
         ? embeddedAlbum
         : item.album;
+    if (lyrics == item.lyrics && album == item.album) return item;
     return item.copyWith(lyrics: lyrics, album: album);
   }
 
@@ -704,6 +746,10 @@ extension AppControllerPlaybackActions on AppController {
     int? playbackGeneration,
   }) async {
     if (_isDisposed || (item.lyrics?.trim().isNotEmpty ?? false)) return;
+    final path = item.localPath;
+    if (path != null && _downloadedTrackByPath(path)?.metadataLyrics != null) {
+      return;
+    }
     try {
       final lyrics = await _lyricsForTrack(
         existingLyrics: item.lyrics,

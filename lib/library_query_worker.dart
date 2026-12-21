@@ -13,9 +13,10 @@ typedef _Row = ({
 });
 
 class LibraryQueryResult {
-  const LibraryQueryResult(this.order, this.metadataPaths);
+  const LibraryQueryResult(this.order, this.metadataPaths, this.newPinyin);
   final List<int> order;
   final Set<String> metadataPaths;
+  final Map<String, List<String>> newPinyin;
 }
 
 /// One worker retains metadata indexes and ordering between searches. Only a
@@ -30,6 +31,7 @@ class LibraryQueryWorker {
   List<DownloadedTrack>? _sentSource;
   int _nextId = 0;
   bool _disposed = false;
+  bool _sentPinyin = false;
 
   Future<SendPort> _start() {
     if (_disposed) return Future.error(StateError('Library worker disposed'));
@@ -69,8 +71,9 @@ class LibraryQueryWorker {
   Future<LibraryQueryResult> query(
     List<DownloadedTrack> source,
     String query,
-    LibrarySortMode sort,
-  ) async {
+    LibrarySortMode sort, {
+    Map<String, List<String>>? restoredPinyin,
+  }) async {
     final port = await _start();
     if (_disposed) throw StateError('Library worker disposed');
     final rows = identical(source, _sentSource)
@@ -89,7 +92,9 @@ class LibraryQueryWorker {
     final id = ++_nextId;
     final result = Completer<LibraryQueryResult>();
     _requests[id] = result;
-    port.send((id, rows, query, sort));
+    final seed = !_sentPinyin && query.isNotEmpty ? restoredPinyin : null;
+    if (seed != null) _sentPinyin = true;
+    port.send((id, rows, query, sort, seed));
     return result.future;
   }
 
@@ -107,6 +112,7 @@ class LibraryQueryWorker {
     _exits?.close();
     _ready = null;
     _sentSource = null;
+    _sentPinyin = false;
   }
 
   void dispose() {
@@ -122,11 +128,19 @@ void _runLibraryQueries(SendPort reply) {
   reply.send(input.sendPort);
   var rows = <_Row>[];
   final indexes = <String, (_Row, LibrarySearchIndex)>{};
+  final pinyin = <String, List<String>>{};
   List<int>? order;
   LibrarySortMode? lastSort;
   input.listen((message) {
-    final (id, snapshot, query, sort) =
-        message as (int, List<_Row>?, String, LibrarySortMode);
+    final (id, snapshot, query, sort, seed) =
+        message
+            as (
+              int,
+              List<_Row>?,
+              String,
+              LibrarySortMode,
+              Map<String, List<String>>?,
+            );
     try {
       if (snapshot != null) {
         rows = snapshot;
@@ -154,6 +168,8 @@ void _runLibraryQueries(SendPort reply) {
         lastSort = sort;
       }
       final matches = <String>{};
+      final newPinyin = <String, List<String>>{};
+      if (seed != null) pinyin.addAll(seed);
       if (query.isNotEmpty) {
         for (final row in rows) {
           var cached = indexes[row.path];
@@ -174,6 +190,10 @@ void _runLibraryQueries(SendPort reply) {
                   sourceUrl: '',
                   downloadedAt: DateTime.fromMicrosecondsSinceEpoch(row.time),
                 ),
+                pinyinFor: (text) => pinyin.putIfAbsent(
+                  text,
+                  () => newPinyin[text] = LibrarySearchIndex.buildPinyin(text),
+                ),
               ),
             );
             indexes[row.path] = cached;
@@ -181,7 +201,8 @@ void _runLibraryQueries(SendPort reply) {
           if (cached.$2.matchesNormalizedQuery(query)) matches.add(row.path);
         }
       }
-      reply.send((id, LibraryQueryResult(order!, matches)));
+      reply.send((id, LibraryQueryResult(order!, matches, newPinyin)));
+      if (pinyin.length > 100000) pinyin.clear();
     } catch (error) {
       reply.send((id, '$error'));
     }

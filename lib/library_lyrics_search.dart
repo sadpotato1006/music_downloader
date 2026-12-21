@@ -8,10 +8,12 @@ import 'models.dart';
 class LibraryLyricsSearch {
   LibraryLyricsSearch({
     required this.readLyrics,
+    this.readIndexedLyrics,
     required this.trackKey,
     required this.isCurrent,
     required this.matchesMetadata,
     required this.onChanged,
+    this.onSearchComplete,
     this.onError,
     this.maxConcurrent = 3,
     this.maxCacheEntries = 256,
@@ -22,10 +24,12 @@ class LibraryLyricsSearch {
        assert(maxCacheCodeUnits > 0);
 
   final Future<String?> Function(DownloadedTrack) readLyrics;
+  final Future<String> Function(DownloadedTrack)? readIndexedLyrics;
   final String Function(DownloadedTrack) trackKey;
   final bool Function(DownloadedTrack) isCurrent;
   final bool Function(DownloadedTrack, String) matchesMetadata;
   final void Function() onChanged;
+  final void Function()? onSearchComplete;
   final void Function(Object, StackTrace)? onError;
   final int maxConcurrent;
   final int maxCacheEntries;
@@ -102,17 +106,24 @@ class LibraryLyricsSearch {
           if (!active()) return;
           if (!isCurrent(track) || matchesMetadata(track, query)) continue;
           final key = trackKey(track);
-          if (_matches.contains(key)) continue;
+          if (readIndexedLyrics == null && _matches.contains(key)) continue;
           final cached = _cache.remove(key);
           if (cached != null) _cache[key] = cached;
           try {
-            final lyrics =
-                cached ??
-                LibrarySearch.normalize(await readLyrics(track) ?? '');
+            final indexed = readIndexedLyrics;
+            final lyrics = indexed == null
+                ? cached ??
+                      LibrarySearch.normalize(await readLyrics(track) ?? '')
+                : await indexed(track);
             if (_disposed || !isCurrent(track)) continue;
-            if (cached == null) _cacheLyrics(track, lyrics);
+            if (cached != lyrics) _cacheLyrics(track, lyrics);
             if (!active()) continue;
-            if (lyrics.contains(query) && _matches.add(key)) _markChanged();
+            if (lyrics.contains(query)) {
+              if (_matches.add(key)) _markChanged();
+            } else if (_matches.remove(key) ||
+                (cached?.contains(query) ?? false)) {
+              _markChanged();
+            }
           } catch (error, stackTrace) {
             if (!_disposed) onError?.call(error, stackTrace);
           }
@@ -122,7 +133,10 @@ class LibraryLyricsSearch {
       await Future.wait([
         for (var i = 0; i < maxConcurrent && i < tracks.length; i++) worker(),
       ]);
-      if (active()) _publish();
+      if (active()) {
+        _publish();
+        onSearchComplete?.call();
+      }
     }
   }
 

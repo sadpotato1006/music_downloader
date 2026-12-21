@@ -68,12 +68,19 @@ extension AppControllerLibraryQuery on AppController {
     while (!_isDisposed && _requestedLibraryView != null) {
       final request = _requestedLibraryView!;
       try {
+        if (request.$2.isNotEmpty) await _pinyinCache.load();
+        if (_isDisposed) return;
         final result = await _libraryQueryWorker.query(
           request.$1,
           request.$2,
           request.$3,
+          restoredPinyin: _pinyinCache.entries,
         );
         if (_isDisposed) return;
+        for (final entry in result.newPinyin.entries) {
+          _pinyinCache.put(entry.key, entry.value);
+        }
+        if (result.newPinyin.isNotEmpty) unawaited(_pinyinCache.flush());
         final latest = (
           downloadedTracks,
           LibrarySearch.normalize(libraryQuery),

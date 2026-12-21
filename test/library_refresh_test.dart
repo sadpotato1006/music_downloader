@@ -1,7 +1,9 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:qingting/anyshare_auth.dart';
@@ -73,9 +75,49 @@ void main() {
     localPath: track.path,
   );
 
+  test('startup syncs without importing unrelated local files', () async {
+    final cloud = _Cloud();
+    cloud.result.complete(
+      const CloudSyncResult(uploaded: 0, downloaded: 0, skipped: 0),
+    );
+    create(cloud: cloud);
+    await storage.saveSettings(
+      controller.settings!.copyWith(cloudSyncEnabled: true),
+    );
+    FlutterSecureStorage.setMockInitialValues({
+      'anyshare.oauth.client':
+          '{"id":"test-client","secret":"test-secret","clientType":"web"}',
+      'anyshare.oauth.token':
+          '{"accessToken":"test-access","refreshToken":"test-refresh",'
+          '"expiresAt":"2026-01-01T00:00:00Z"}',
+    });
+    addTearDown(() => FlutterSecureStorage.setMockInitialValues({}));
+    final existing = track('existing');
+    final unimported = track('unimported');
+    await File(existing.path).writeAsBytes([1]);
+    await File(unimported.path).writeAsBytes([1]);
+    await storage.saveDownloadedTracks([existing]);
+    controller.cloudConnected = false;
+
+    await controller.bootstrap();
+    await controller.startupMaintenanceDone;
+
+    expect(controller.isReady, isTrue);
+    expect(controller.cloudConnected, isTrue);
+    expect(cloud.started.isCompleted, isTrue);
+    expect(controller.downloadedTracks.single.path, existing.path);
+    await controller.playDownloaded(controller.downloadedTracks.single);
+    expect(player.openedItem?.localPath, existing.path);
+    expect(await controller.scanCurrentDownloadDirectory(), 1);
+    expect(controller.downloadedTracks.map((song) => song.path), [
+      unimported.path,
+      existing.path,
+    ]);
+  });
+
   for (final action in ['local', 'queue', 'next', 'collection', 'random']) {
     for (final fails in [false, true]) {
-      test('$action resumes during sync scan (failure=$fails)', () async {
+      test('$action plays during cloud sync (failure=$fails)', () async {
         final blocked = _BlockedStorage(Directory(p.join(root.path, 'data')));
         final cloud = _Cloud();
         create(cloud: cloud, customStorage: blocked);
@@ -85,8 +127,6 @@ void main() {
         controller.queue = [item(song)];
         final syncing = controller.syncCloud();
         await cloud.started.future;
-        // Keep the post-sync scan busy importing a new cover. Known songs
-        // should become playable as soon as sync stops changing audio files.
         await File(p.join(music.path, 'new.mp3')).writeAsBytes(
           Id3LyricsEmbedder.embedMetadataBytes(
             [255, 251, 144, 100],
@@ -98,32 +138,26 @@ void main() {
             ),
           ),
         );
-        var finished = false;
         final playback = switch (action) {
           'queue' => controller.playQueueAt(0),
           'next' => controller.queueDownloadedNext(song),
           'collection' => controller.playDownloadedCollection([song]),
           'random' => controller.startRandomLibraryPlayback(),
           _ => controller.playDownloaded(song),
-        }.whenComplete(() => finished = true);
-        await Future<void>.delayed(Duration.zero);
-        expect(finished, isFalse);
-        expect(player.openedItem, isNull);
-        expect(controller.playbackFailure, isNull);
-        if (fails) {
-          cloud.result.completeError(StateError('sync failed'));
-        } else {
-          cloud.result.complete(
-            const CloudSyncResult(uploaded: 0, downloaded: 0, skipped: 0),
-          );
-        }
+        };
         try {
-          await blocked.started.future.timeout(const Duration(seconds: 2));
           await playback.timeout(const Duration(seconds: 2));
-          expect(controller.isScanningDownloadDirectory, isTrue);
+          expect(controller.isCloudSyncing, isTrue);
           expect(player.openedItem?.localPath, song.path);
           expect(controller.playbackFailure, isNull);
         } finally {
+          if (fails) {
+            cloud.result.completeError(StateError('sync failed'));
+          } else {
+            cloud.result.complete(
+              const CloudSyncResult(uploaded: 0, downloaded: 0, skipped: 0),
+            );
+          }
           blocked.release.complete();
           await syncing;
         }
@@ -132,7 +166,7 @@ void main() {
   }
 
   for (final action in ['local', 'queue', 'next', 'collection', 'random']) {
-    test('clearing the queue cancels $action waiting for sync', () async {
+    test('clearing the queue cancels $action waiting for its file', () async {
       final cloud = _Cloud();
       create(cloud: cloud);
       final song = track('waiting');
@@ -141,6 +175,11 @@ void main() {
       controller.queue = [item(song)];
       final syncing = controller.syncCloud();
       await cloud.started.future;
+      final writing = Completer<void>();
+      final mutation = cloud.localFiles!.write!(
+        song.path,
+        () => writing.future,
+      );
       final playback = switch (action) {
         'queue' => controller.playQueueAt(0),
         'next' => controller.queueDownloadedNext(song),
@@ -149,6 +188,8 @@ void main() {
         _ => controller.playDownloaded(song),
       };
       await controller.clearQueue();
+      writing.complete();
+      expect(await mutation, isTrue);
       cloud.result.complete(
         const CloudSyncResult(uploaded: 0, downloaded: 0, skipped: 0),
       );
@@ -157,6 +198,78 @@ void main() {
       expect(controller.queue, isEmpty);
     });
   }
+
+  test(
+    'collection starts while a later file is locked and skips a missing song',
+    () async {
+      final cloud = _Cloud();
+      create(cloud: cloud);
+      final first = track('first'),
+          missing = track('missing'),
+          last = track('last');
+      controller.downloadedTracks = [first, missing, last];
+      await File(first.path).create();
+      await File(last.path).create();
+      final sync = controller.syncCloud();
+      await cloud.started.future;
+      final release = Completer<void>();
+      final write = cloud.localFiles!.write!(last.path, () => release.future);
+      try {
+        await controller
+            .playDownloadedCollection(controller.downloadedTracks)
+            .timeout(const Duration(seconds: 2));
+        expect(player.openedItem?.localPath, first.path);
+        expect(controller.queue.map((item) => item.id), [
+          'first',
+          'missing',
+          'last',
+        ]);
+      } finally {
+        release.complete();
+        await write;
+        cloud.result.complete(
+          const CloudSyncResult(uploaded: 0, downloaded: 0, skipped: 0),
+        );
+        await sync;
+      }
+      await controller.playNext();
+      expect(player.openedItem?.localPath, last.path);
+      expect(controller.queue.map((item) => item.id), ['first', 'last']);
+    },
+  );
+
+  test(
+    'switching songs discards a late sidecar read without delaying audio',
+    () async {
+      create();
+      final first = track('first'),
+          next = track('next').copyWith(metadataLyrics: 'Second lyric');
+      await File(first.path).create();
+      await File(next.path).create();
+      controller.downloadedTracks = [first, next];
+      final firstSidecar = p.setExtension(first.path, '.lrc');
+      final delayed = _DelayedLyricsFile();
+      final parent = Zone.current;
+      await IOOverrides.runZoned(
+        () async {
+          final opening = controller.playDownloaded(first);
+          try {
+            await delayed.started.future.timeout(const Duration(seconds: 2));
+            expect(player.openedItem?.localPath, first.path);
+            await controller.playDownloaded(next);
+            expect(controller.currentItem?.lyrics, 'Second lyric');
+          } finally {
+            delayed.result.complete('Late first lyric');
+            await opening;
+          }
+          expect(player.openedItem?.localPath, next.path);
+          expect(controller.currentItem?.lyrics, 'Second lyric');
+        },
+        createFile: (path) =>
+            path == firstSidecar ? delayed : parent.run(() => File(path)),
+      );
+    },
+  );
 
   test(
     'scan removes missing records and collection references even with no new songs',
@@ -344,6 +457,20 @@ void main() {
       );
       final scanning = controller.scanCurrentDownloadDirectory();
       await blocked.started.future;
+      final playable = track('playable');
+      await File(playable.path).writeAsBytes([1]);
+      controller.downloadedTracks = [playable];
+      try {
+        await controller
+            .playDownloaded(playable)
+            .timeout(const Duration(seconds: 2));
+        expect(player.openedItem?.localPath, playable.path);
+        expect(controller.isScanningDownloadDirectory, isTrue);
+      } catch (_) {
+        blocked.release.complete();
+        await scanning;
+        rethrow;
+      }
       var flushed = false;
       final flushing = controller.flushPendingWrites().then(
         (_) => flushed = true,
@@ -353,7 +480,10 @@ void main() {
       blocked.release.complete();
       await scanning;
       await flushing;
-      expect((await blocked.loadDownloadedTracks()).single.path, file.path);
+      expect(
+        (await blocked.loadDownloadedTracks()).map((track) => track.path),
+        unorderedEquals([file.path, playable.path]),
+      );
     },
   );
 
@@ -400,6 +530,18 @@ void main() {
   );
 }
 
+class _DelayedLyricsFile extends Fake implements File {
+  final started = Completer<void>();
+  final result = Completer<String>();
+  @override
+  Future<bool> exists() async => true;
+  @override
+  Future<String> readAsString({Encoding encoding = utf8}) {
+    started.complete();
+    return result.future;
+  }
+}
+
 class _Player extends Fake implements PlaybackService {
   PlayerItem? openedItem;
   @override
@@ -428,6 +570,8 @@ class _Player extends Fake implements PlaybackService {
   @override
   bool isOpened(PlayerItem item) => false;
   @override
+  Future<void> setVolume(double value) async {}
+  @override
   Future<void> stop() async {
     stops++;
     isPlaying = false;
@@ -446,6 +590,7 @@ class _Cloud extends CloudSyncService {
   _Cloud() : super(client: AnyShareClient(auth: AnyShareAuth()));
   final started = Completer<void>();
   final result = Completer<CloudSyncResult>();
+  CloudSyncLocalFiles? localFiles;
   @override
   Future<CloudSyncResult> sync({
     required String cloudFolderId,
@@ -459,7 +604,9 @@ class _Cloud extends CloudSyncService {
     bool Function()? shouldStop,
     Future<LocalSongMetadata?> Function(String)? readLocalMetadata,
     Set<String> deferFilePaths = const {},
+    CloudSyncLocalFiles? localFiles,
   }) {
+    this.localFiles = localFiles;
     started.complete();
     return result.future;
   }

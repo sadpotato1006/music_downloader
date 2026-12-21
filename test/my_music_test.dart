@@ -44,6 +44,9 @@ void main() {
   });
 
   test('manages favorites playlists and recent playback together', () async {
+    final directory = await Directory.systemTemp.createTemp('qingting-recent-');
+    addTearDown(() => directory.delete(recursive: true));
+    final song = await File.fromUri(directory.uri.resolve('song.mp3')).create();
     final storage = _FakeStorageService();
     final player = _FakePlaybackService();
     final controller = AppController(
@@ -55,7 +58,7 @@ void main() {
       id: 'song-1',
       title: 'Song',
       artist: 'Artist',
-      path: 'C:\\Music\\song.mp3',
+      path: song.path,
       format: 'mp3',
       downloadedAt: DateTime(2026, 6, 24),
       sourceUrl: '',
@@ -69,12 +72,12 @@ void main() {
     await controller.setTrackInPlaylist(playlist!.id, track, included: true);
     expect(controller.globalMessage, '已将“Song”加入歌单“通勤”');
     controller.queue = [
-      const PlayerItem(
+      PlayerItem(
         id: 'song-1',
         title: 'Song',
         artist: 'Artist',
-        uri: 'file:///C:/Music/song.mp3',
-        localPath: 'C:\\Music\\song.mp3',
+        uri: song.uri.toString(),
+        localPath: song.path,
       ),
     ];
 
