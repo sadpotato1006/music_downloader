@@ -123,6 +123,56 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+      - name: Cache Gradle packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-
+      - name: Configure Google Maven Central mirror for Gradle
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cat > ~/.gradle/init.d/maven-mirror.gradle <<'EOF'
+          def mirrorUrl = 'https://maven-central.storage-download.googleapis.com/maven2/'
+          def rewriteRepos = { repos ->
+            repos.all { ArtifactRepository repo ->
+              if (repo instanceof MavenArtifactRepository) {
+                def url = repo.url.toString()
+                if (url.contains('repo.maven.apache.org/maven2') || url.contains('repo1.maven.org/maven2')) {
+                  repo.url = uri(mirrorUrl)
+                }
+              }
+            }
+          }
+          gradle.beforeSettings { settings ->
+            settings.pluginManagement.repositories {
+              maven {
+                name = 'GoogleMavenCentralMirror'
+                url = uri(mirrorUrl)
+              }
+            }
+            rewriteRepos(settings.pluginManagement.repositories)
+          }
+          gradle.beforeProject { project ->
+            project.buildscript.repositories {
+              maven {
+                name = 'GoogleMavenCentralMirror'
+                url = uri(mirrorUrl)
+              }
+            }
+            rewriteRepos(project.buildscript.repositories)
+            project.repositories {
+              maven {
+                name = 'GoogleMavenCentralMirror'
+                url = uri(mirrorUrl)
+              }
+            }
+            rewriteRepos(project.repositories)
+          }
+          EOF
       - name: Install Flutter ${{ env.FLUTTER_VERSION }}
         run: |
           git clone --depth 1 --branch "${FLUTTER_VERSION}" https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
