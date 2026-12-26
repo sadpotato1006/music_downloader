@@ -264,7 +264,7 @@ class _LibraryTrackListState extends State<_LibraryTrackList> {
                       '操作',
                       style: TextStyle(
                         color: _disabled || _selectedKeys.isEmpty
-                            ? appMuted
+                            ? themeMuted(context)
                             : themeAccent(context),
                         fontWeight: FontWeight.w700,
                       ),
@@ -283,13 +283,13 @@ class _LibraryTrackListState extends State<_LibraryTrackList> {
             Text(
               '正在处理 ${widget.controller.libraryBatchCompleted} / '
               '${widget.controller.libraryBatchTotal} 首',
-              style: const TextStyle(color: appMuted, fontSize: 12),
+              style: TextStyle(color: themeMuted(context), fontSize: 12),
             ),
           ],
           const SizedBox(height: 8),
           Expanded(
             child: tracks.isEmpty
-                ? _EmptyState(icon: widget.emptyIcon, text: widget.emptyText)
+                ? EmptyState(icon: widget.emptyIcon, text: widget.emptyText)
                 : _ResponsiveTrackList(
                     itemCount: tracks.length,
                     itemBuilder: (context, index) {
@@ -345,6 +345,17 @@ class _LibraryTrackListState extends State<_LibraryTrackList> {
                             ? null
                             : () => widget.controller.playDownloaded(track),
                         onLongPress: _disabled ? null : () => _toggle(track),
+                        onSecondaryTapDown: _disabled || _selecting
+                            ? null
+                            : (details) => unawaited(
+                                _showLibraryTrackContextMenu(
+                                  context,
+                                  widget.controller,
+                                  track,
+                                  details.globalPosition,
+                                  playlistId: widget.playlistId,
+                                ),
+                              ),
                         trailing: _selecting
                             ? [
                                 Checkbox(
@@ -468,9 +479,9 @@ Future<String?> _chooseBatchAlbum(
             children: [
               Text('将为选中的 ${tracks.length} 首歌曲设置同一个专辑。留空会清除专辑名称。'),
               const SizedBox(height: 8),
-              const Text(
+              Text(
                 'MP3 会更新文件标签；其他格式更新青听内的信息。正在播放的 MP3 会在切歌后写入。',
-                style: TextStyle(color: appMuted, fontSize: 12),
+                style: TextStyle(color: themeMuted(context), fontSize: 12),
               ),
               const SizedBox(height: 12),
               TextField(

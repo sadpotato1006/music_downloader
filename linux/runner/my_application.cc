@@ -74,6 +74,7 @@ static void my_application_activate(GApplication* application) {
   // for transparent.
   gdk_rgba_parse(&background_color, "#F7FAF8");
   fl_view_set_background_color(view, &background_color);
+  restore_desktop_theme(view);
   gtk_widget_show(GTK_WIDGET(view));
   gtk_container_add(GTK_CONTAINER(window), GTK_WIDGET(view));
 

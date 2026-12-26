@@ -37,6 +37,7 @@ class AudioCacheService {
   Future<Directory>? _root;
   Future<void>? _pruning;
   String? _playingKey;
+  String? _prefetchKey;
   bool _disposed = false;
 
   // Signed URLs can change between playback and download. Match the source's
@@ -63,6 +64,9 @@ class AudioCacheService {
     _checkKey(key);
     if (_disposed) throw StateError('音频缓存已关闭。');
     _playingKey = key;
+    if (_prefetchKey == key) {
+      _prefetchKey = null;
+    }
     for (final entry in _entries.values) {
       _cancelUnused(entry);
     }
@@ -77,8 +81,54 @@ class AudioCacheService {
     return Uri.parse('http://127.0.0.1:${server.port}/$_secret/$key');
   }
 
+  /// Warms the cache in the background for an upcoming online track.
+  Future<void> prefetch(String key, AudioCandidate candidate) async {
+    _checkKey(key);
+    if (_disposed || key == _playingKey) return;
+    if (_prefetchKey == key) {
+      final existing = _entries[key];
+      if (existing != null &&
+          (existing.complete ||
+              (existing.operation != null && existing.error == null))) {
+        return;
+      }
+    }
+    _prefetchKey = key;
+    for (final entry in _entries.values) {
+      _cancelUnused(entry);
+    }
+    await _evictions[key];
+    if (_disposed || _prefetchKey != key) return;
+    final entry = _entries.putIfAbsent(key, () => _CacheEntry(key, candidate));
+    if (entry.operation == null || entry.error != null) {
+      entry.candidate = candidate;
+    }
+    final held = await _acquire(key, candidate);
+    try {
+      if (_disposed || _prefetchKey != key) return;
+      if (held.error != null && held.users == 1) {
+        held.operation = null;
+        held.ready = false;
+        held.received = 0;
+        held.total = null;
+      }
+      _start(held);
+    } finally {
+      _release(held);
+    }
+  }
+
+  void cancelPrefetch() {
+    if (_prefetchKey == null) return;
+    _prefetchKey = null;
+    for (final entry in _entries.values) {
+      _cancelUnused(entry);
+    }
+  }
+
   void releasePlayback() {
     _playingKey = null;
+    _prefetchKey = null;
     for (final entry in _entries.values) {
       _cancelUnused(entry);
     }
@@ -395,7 +445,10 @@ class AudioCacheService {
   }
 
   void _cancelUnused(_CacheEntry entry) {
-    if (entry.key != _playingKey && entry.users == 0 && !entry.complete) {
+    if (entry.key != _playingKey &&
+        entry.key != _prefetchKey &&
+        entry.users == 0 &&
+        !entry.complete) {
       entry.token?.cancel('播放已停止，保留其他正在使用的传输。');
     }
   }
@@ -433,6 +486,7 @@ class AudioCacheService {
       final key = p.basenameWithoutExtension(file.path);
       final entry = _entries[key];
       if (key == _playingKey ||
+          key == _prefetchKey ||
           (entry != null &&
               (entry.users > 0 || (!entry.complete && entry.error == null)))) {
         continue;

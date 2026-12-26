@@ -5,9 +5,26 @@
 #include "media_controls.h"
 #include <libayatana-appindicator/app-indicator.h>
 #include <algorithm>
+#include <cstdint>
 #include <memory>
 
 namespace {
+void apply_gtk_theme_colors(FlView* view, bool dark, uint32_t argb) {
+  if (GtkSettings* settings = gtk_settings_get_default()) {
+    g_object_set(settings, "gtk-application-prefer-dark-theme",
+                 dark ? TRUE : FALSE, nullptr);
+  }
+  if (view != nullptr) {
+    GdkRGBA rgba = {
+        ((argb >> 16) & 0xFF) / 255.0,
+        ((argb >> 8) & 0xFF) / 255.0,
+        (argb & 0xFF) / 255.0,
+        ((argb >> 24) & 0xFF) / 255.0,
+    };
+    fl_view_set_background_color(view, &rgba);
+  }
+}
+
 gchar* preferences_path() {
   return g_build_filename(g_get_user_config_dir(), "qingting", "desktop.ini", nullptr);
 }
@@ -30,14 +47,34 @@ void restore_desktop_window(GtkWindow* window) {
   if (monitor == nullptr && gdk_display_get_n_monitors(display) > 0)
     monitor = gdk_display_get_monitor(display, 0);
   if (monitor != nullptr) {
-    GdkRectangle area; gdk_monitor_get_workarea(monitor, &area);
-    width = std::min(width, std::max(480, area.width - 40));
-    height = std::min(height, std::max(320, area.height - 40));
+    GdkRectangle area;
+    gdk_monitor_get_workarea(monitor, &area);
+    if (area.width >= 480 && area.height >= 320) {
+      width = std::min(width, std::max(480, area.width - 40));
+      height = std::min(height, std::max(320, area.height - 40));
+    }
   }
   gtk_window_set_default_size(window, width, height);
   g_object_set_data(G_OBJECT(window), "qingting-normal-width", GINT_TO_POINTER(width));
   g_object_set_data(G_OBJECT(window), "qingting-normal-height", GINT_TO_POINTER(height));
   if (g_key_file_get_boolean(prefs, "window", "maximized", nullptr)) gtk_window_maximize(window);
+}
+
+void restore_desktop_theme(FlView* view) {
+  g_autoptr(GKeyFile) prefs = load_preferences();
+  if (!g_key_file_has_key(prefs, "theme", "dark", nullptr)) {
+    return;
+  }
+  bool dark = g_key_file_get_boolean(prefs, "theme", "dark", nullptr);
+  uint32_t argb = dark ? 0xFF0A0A0Cu : 0xFFF0F6F1u;
+  if (g_key_file_has_key(prefs, "theme", "background", nullptr)) {
+    g_autoptr(GError) error = nullptr;
+    gint64 stored = g_key_file_get_int64(prefs, "theme", "background", &error);
+    if (error == nullptr && stored > 0) {
+      argb = static_cast<uint32_t>(stored);
+    }
+  }
+  apply_gtk_theme_colors(view, dark, argb);
 }
 
 namespace {
@@ -50,11 +87,15 @@ struct DesktopIntegration {
   std::unique_ptr<MediaControls> media;
   std::unique_ptr<AudioRouteMonitor> audio;
   GtkWindow* window = nullptr;
+  FlView* view = nullptr;
   AppIndicator* indicator = nullptr;
   GtkWidget* menu = nullptr;
   guint save_timer = 0;
   bool tray_connected = false;
   bool close_to_tray = true;
+  bool has_theme_state = false;
+  bool dark_theme = false;
+  uint32_t theme_background = 0xFFF0F6F1u;
   GtkFileChooserNative* picker = nullptr;
   FlMethodCall* picker_call = nullptr;
   bool closing = false;
@@ -101,13 +142,47 @@ void present(GtkWindow* window) {
   gtk_window_present(window);
 }
 
+void update_normal_window_size(GtkWindow* window) {
+  GdkWindow* native = gtk_widget_get_window(GTK_WIDGET(window));
+  GdkWindowState flags = native == nullptr
+                             ? static_cast<GdkWindowState>(0)
+                             : gdk_window_get_state(native);
+  if (flags & (GDK_WINDOW_STATE_MAXIMIZED | GDK_WINDOW_STATE_FULLSCREEN |
+               GDK_WINDOW_STATE_ICONIFIED)) {
+    return;
+  }
+  int width = 0;
+  int height = 0;
+  gtk_window_get_size(window, &width, &height);
+  if (width >= 480 && height >= 320) {
+    g_object_set_data(G_OBJECT(window), "qingting-normal-width",
+                      GINT_TO_POINTER(width));
+    g_object_set_data(G_OBJECT(window), "qingting-normal-height",
+                      GINT_TO_POINTER(height));
+  }
+}
+
 void save_preferences(GtkWindow* window) {
   auto* state = integration(window);
+  if (gtk_widget_get_visible(GTK_WIDGET(window))) {
+    update_normal_window_size(window);
+  }
   g_autoptr(GKeyFile) prefs = load_preferences();
-  g_key_file_set_integer(prefs, "window", "width", GPOINTER_TO_INT(g_object_get_data(G_OBJECT(window), "qingting-normal-width")));
-  g_key_file_set_integer(prefs, "window", "height", GPOINTER_TO_INT(g_object_get_data(G_OBJECT(window), "qingting-normal-height")));
+  int width = GPOINTER_TO_INT(
+      g_object_get_data(G_OBJECT(window), "qingting-normal-width"));
+  int height = GPOINTER_TO_INT(
+      g_object_get_data(G_OBJECT(window), "qingting-normal-height"));
+  if (width >= 480 && height >= 320) {
+    g_key_file_set_integer(prefs, "window", "width", width);
+    g_key_file_set_integer(prefs, "window", "height", height);
+  }
   g_key_file_set_boolean(prefs, "window", "maximized", gtk_window_is_maximized(window));
   g_key_file_set_boolean(prefs, "desktop", "closeToTray", state->close_to_tray);
+  if (state->has_theme_state) {
+    g_key_file_set_boolean(prefs, "theme", "dark", state->dark_theme);
+    g_key_file_set_int64(prefs, "theme", "background",
+                         static_cast<gint64>(state->theme_background));
+  }
   g_autofree gchar* path = preferences_path();
   g_autofree gchar* directory = g_path_get_dirname(path);
   g_mkdir_with_parents(directory, 0700);
@@ -211,6 +286,22 @@ void desktop_method_call(FlMethodChannel* channel, FlMethodCall* call,
     state->close_to_tray = channel_bool(fl_method_call_get_args(call), "enabled");
     save_preferences(window);
     fl_method_call_respond_success(call, nullptr, nullptr); return;
+  }
+  if (g_str_equal(method, "setWindowTheme")) {
+    FlValue* args = fl_method_call_get_args(call);
+    const bool dark = channel_bool(args, "dark", false);
+    const double raw_bg =
+        channel_number(args, "backgroundColor", dark ? 0xFF0A0A0Cu : 0xFFF0F6F1u);
+    const uint32_t argb =
+        raw_bg > 0 ? static_cast<uint32_t>(static_cast<uint64_t>(raw_bg))
+                   : (dark ? 0xFF0A0A0Cu : 0xFFF0F6F1u);
+    state->has_theme_state = true;
+    state->dark_theme = dark;
+    state->theme_background = argb;
+    apply_gtk_theme_colors(state->view, dark, argb);
+    schedule_save(window);
+    fl_method_call_respond_success(call, nullptr, nullptr);
+    return;
   }
   if (g_str_equal(method, "quit")) {
     fl_method_call_respond_success(call, nullptr, nullptr);
@@ -342,9 +433,21 @@ gboolean delete_event(GtkWidget* widget, GdkEvent*, gpointer) {
 void register_desktop_integration(FlView* view, GtkWindow* window) {
   auto* state = new DesktopIntegration();
   state->window = window;
+  state->view = view;
   g_autoptr(GKeyFile) prefs = load_preferences();
   if (g_key_file_has_key(prefs, "desktop", "closeToTray", nullptr))
     state->close_to_tray = g_key_file_get_boolean(prefs, "desktop", "closeToTray", nullptr);
+  if (g_key_file_has_key(prefs, "theme", "dark", nullptr)) {
+    state->has_theme_state = true;
+    state->dark_theme = g_key_file_get_boolean(prefs, "theme", "dark", nullptr);
+    if (g_key_file_has_key(prefs, "theme", "background", nullptr)) {
+      g_autoptr(GError) error = nullptr;
+      gint64 stored = g_key_file_get_int64(prefs, "theme", "background", &error);
+      if (error == nullptr && stored > 0) {
+        state->theme_background = static_cast<uint32_t>(stored);
+      }
+    }
+  }
   g_object_set_data_full(
       G_OBJECT(window), "qingting-desktop", state,
       [](gpointer data) { delete static_cast<DesktopIntegration*>(data); });
@@ -400,15 +503,9 @@ void register_desktop_integration(FlView* view, GtkWindow* window) {
     integration(window)->tray_connected = connected;
     if (!connected && !integration(window)->closing && !gtk_widget_get_visible(GTK_WIDGET(window))) present(window);
   }), window);
-  g_signal_connect(window, "configure-event", G_CALLBACK(+[](GtkWidget* widget, GdkEventConfigure* event, gpointer) -> gboolean {
+  g_signal_connect(window, "configure-event", G_CALLBACK(+[](GtkWidget* widget, GdkEventConfigure*, gpointer) -> gboolean {
     auto* window = GTK_WINDOW(widget);
-    GdkWindow* native = gtk_widget_get_window(widget);
-    GdkWindowState flags = native == nullptr ? static_cast<GdkWindowState>(0) : gdk_window_get_state(native);
-    if (!(flags & (GDK_WINDOW_STATE_MAXIMIZED | GDK_WINDOW_STATE_FULLSCREEN | GDK_WINDOW_STATE_ICONIFIED)) &&
-        event->width >= 480 && event->height >= 320) {
-      g_object_set_data(G_OBJECT(window), "qingting-normal-width", GINT_TO_POINTER(event->width));
-      g_object_set_data(G_OBJECT(window), "qingting-normal-height", GINT_TO_POINTER(event->height));
-    }
+    update_normal_window_size(window);
     schedule_save(window); return FALSE;
   }), nullptr);
   g_signal_connect(window, "window-state-event", G_CALLBACK(+[](GtkWidget* widget, GdkEventWindowState*, gpointer) -> gboolean {

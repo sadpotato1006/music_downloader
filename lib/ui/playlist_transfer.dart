@@ -1,6 +1,14 @@
-part of '../main.dart';
+import 'package:flutter/foundation.dart' show compute;
+import 'package:flutter/material.dart';
 
-Future<void> _exportPlaylistFile(
+import '../app_controller.dart';
+import '../models.dart';
+import '../playlist_file_service.dart';
+import '../playlist_transfer_service.dart';
+import '../storage_json_codec.dart';
+import 'theme.dart';
+
+Future<void> exportPlaylistFile(
   AppController controller, {
   String? playlistId,
   PlaylistFileService files = const PlaylistFileService(),
@@ -25,7 +33,7 @@ Future<void> _exportPlaylistFile(
   }
 }
 
-Future<List<PlaylistImportRequest>?> _choosePlaylistImport(
+Future<List<PlaylistImportRequest>?> choosePlaylistImport(
   BuildContext context,
   AppController controller,
   List<PortablePlaylist> playlists,
@@ -44,9 +52,9 @@ Future<List<PlaylistImportRequest>?> _choosePlaylistImport(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text(
+              Text(
                 '选择新建歌单或合并目标。重复歌曲自动去重，新建时重名自动加序号。',
-                style: TextStyle(color: appMuted, fontSize: 13),
+                style: TextStyle(color: themeMuted(context), fontSize: 13),
               ),
               const SizedBox(height: 12),
               Expanded(
@@ -65,7 +73,10 @@ Future<List<PlaylistImportRequest>?> _choosePlaylistImport(
                         ),
                         Text(
                           '${preview.paths.length} 首已匹配 · ${preview.pending.length} 首待匹配',
-                          style: const TextStyle(color: appMuted, fontSize: 13),
+                          style: TextStyle(
+                            color: themeMuted(context),
+                            fontSize: 13,
+                          ),
                         ),
                         const SizedBox(height: 8),
                         DropdownButtonFormField<String>(
@@ -95,9 +106,9 @@ Future<List<PlaylistImportRequest>?> _choosePlaylistImport(
                 ),
               ),
               const SizedBox(height: 12),
-              const Text(
+              Text(
                 '未匹配歌曲会保留；歌曲下载或扫描入库后自动重试匹配。',
-                style: TextStyle(color: appMuted, fontSize: 12),
+                style: TextStyle(color: themeMuted(context), fontSize: 12),
               ),
             ],
           ),
@@ -123,7 +134,7 @@ Future<List<PlaylistImportRequest>?> _choosePlaylistImport(
   );
 }
 
-void _showPendingPlaylistTracks(BuildContext context, MusicPlaylist playlist) {
+void showPendingPlaylistTracks(BuildContext context, MusicPlaylist playlist) {
   showDialog<void>(
     context: context,
     builder: (context) => AlertDialog(
@@ -134,9 +145,9 @@ void _showPendingPlaylistTracks(BuildContext context, MusicPlaylist playlist) {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text(
+            Text(
               '这些歌曲尚未匹配到本地曲库；存在多个可能的版本时也会保留在这里。歌曲入库后自动重试匹配。',
-              style: TextStyle(color: appMuted, fontSize: 13),
+              style: TextStyle(color: themeMuted(context), fontSize: 13),
             ),
             const SizedBox(height: 12),
             Expanded(

@@ -140,6 +140,8 @@ class AppController extends ChangeNotifier {
   AppSettings? get settings => preferences.value;
   set settings(AppSettings? value) => preferences.restore(value);
   int _lastDownloadConcurrency = 1;
+  double _lastNonZeroVolume = 100;
+  String? _lastPrefetchedUpcomingKey;
 
   void _handlePreferencesChanged() {
     final concurrency = settings?.concurrentDownloads ?? 1;
@@ -788,6 +790,7 @@ class AppController extends ChangeNotifier {
 
   void _handlePlayerPositionChanged() {
     unawaited(_syncAndroidMediaControls());
+    _maybePrefetchUpcomingTrack();
   }
 
   Future<void> _handleAndroidMediaControl(

@@ -7,10 +7,12 @@ class LibraryPage extends StatefulWidget {
     super.key,
     required this.controller,
     this.playlistFiles = const PlaylistFileService(),
+    this.searchRequests,
   });
 
   final AppController controller;
   final PlaylistFileService playlistFiles;
+  final ValueListenable<int>? searchRequests;
 
   @override
   State<LibraryPage> createState() => _LibraryPageState();
@@ -20,6 +22,35 @@ class _LibraryPageState extends State<LibraryPage> {
   AppController get controller => widget.controller;
   _LibrarySection section = _LibrarySection.all;
   bool _transferring = false;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.searchRequests?.addListener(_handleSearchRequested);
+  }
+
+  @override
+  void didUpdateWidget(covariant LibraryPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.searchRequests != widget.searchRequests) {
+      oldWidget.searchRequests?.removeListener(_handleSearchRequested);
+      widget.searchRequests?.addListener(_handleSearchRequested);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.searchRequests?.removeListener(_handleSearchRequested);
+    super.dispose();
+  }
+
+  void _handleSearchRequested() {
+    if (!mounted) return;
+    if (section != _LibrarySection.all) {
+      setState(() => section = _LibrarySection.all);
+    }
+    unawaited(_toggleLibrarySearch());
+  }
 
   Future<void> _importPlaylists() async {
     if (_transferring) return;
@@ -32,7 +63,7 @@ class _LibraryPageState extends State<LibraryPage> {
           ? await compute(PlaylistTransferService.decode, content)
           : PlaylistTransferService.decode(content);
       if (!mounted) return;
-      final requests = await _choosePlaylistImport(
+      final requests = await choosePlaylistImport(
         context,
         controller,
         playlists,
@@ -50,7 +81,7 @@ class _LibraryPageState extends State<LibraryPage> {
     if (_transferring) return;
     setState(() => _transferring = true);
     try {
-      await _exportPlaylistFile(controller, files: widget.playlistFiles);
+      await exportPlaylistFile(controller, files: widget.playlistFiles);
     } finally {
       if (mounted) setState(() => _transferring = false);
     }
@@ -66,7 +97,7 @@ class _LibraryPageState extends State<LibraryPage> {
       context: context,
       useSafeArea: false,
       isScrollControlled: true,
-      backgroundColor: Colors.white,
+      backgroundColor: themeSurface(context),
       constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height),
       builder: (context) => _LibrarySearchSheet(controller: controller),
     );
@@ -290,9 +321,9 @@ class _PlaylistToolbar extends StatelessWidget {
         Expanded(
           child: Text(
             '$count 个歌单',
-            style: const TextStyle(
+            style: TextStyle(
               fontWeight: FontWeight.w700,
-              color: appMuted,
+              color: themeMuted(context),
             ),
           ),
         ),
@@ -331,7 +362,7 @@ class _PlaylistOverview extends StatelessWidget {
   Widget build(BuildContext context) {
     final playlists = controller.myMusic.playlists;
     if (playlists.isEmpty) {
-      return _EmptyState(
+      return EmptyState(
         icon: Icons.queue_music,
         text: '还没有创建歌单',
         actionLabel: '新建歌单',
@@ -345,7 +376,7 @@ class _PlaylistOverview extends StatelessWidget {
         final playlist = playlists[index];
         final count = controller.tracksForPlaylist(playlist.id).length;
         return Material(
-          color: Colors.white,
+          color: themeSurface(context),
           borderRadius: BorderRadius.circular(16),
           child: ListTile(
             shape: RoundedRectangleBorder(
@@ -442,7 +473,7 @@ void _showPlaylistSheet(
     context: context,
     useSafeArea: true,
     isScrollControlled: true,
-    backgroundColor: Colors.white,
+    backgroundColor: themeSurface(context),
     shape: const RoundedRectangleBorder(
       borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
     ),
@@ -463,7 +494,7 @@ void _showAddToPlaylistSheet(
     context: context,
     useSafeArea: true,
     isScrollControlled: true,
-    backgroundColor: Colors.white,
+    backgroundColor: themeSurface(context),
     shape: const RoundedRectangleBorder(
       borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
     ),
@@ -497,7 +528,7 @@ class _PlaylistSheetState extends State<_PlaylistSheet> {
     if (_exporting) return;
     setState(() => _exporting = true);
     try {
-      await _exportPlaylistFile(
+      await exportPlaylistFile(
         widget.controller,
         playlistId: widget.playlistId,
         files: widget.playlistFiles,
@@ -604,7 +635,10 @@ class _PlaylistSheetState extends State<_PlaylistSheet> {
                       ),
                       Text(
                         '${tracks.length} 首歌曲',
-                        style: const TextStyle(color: appMuted, fontSize: 13),
+                        style: TextStyle(
+                          color: themeMuted(context),
+                          fontSize: 13,
+                        ),
                       ),
                     ],
                   ),
@@ -632,7 +666,7 @@ class _PlaylistSheetState extends State<_PlaylistSheet> {
             const SizedBox(height: 12),
             if (playlist.pendingTracks.isNotEmpty)
               TextButton.icon(
-                onPressed: () => _showPendingPlaylistTracks(context, playlist),
+                onPressed: () => showPendingPlaylistTracks(context, playlist),
                 icon: const Icon(Icons.info_outline, size: 18),
                 label: Text('${playlist.pendingTracks.length} 首歌曲待匹配 · 查看'),
               ),
@@ -747,13 +781,13 @@ class _AddToPlaylistSheetState extends State<_AddToPlaylistSheet> {
                 widget.track.title,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(color: appMuted),
+                style: TextStyle(color: themeMuted(context)),
               ),
             ),
             const SizedBox(height: 12),
             Expanded(
               child: playlists.isEmpty
-                  ? _EmptyState(
+                  ? EmptyState(
                       icon: Icons.queue_music,
                       text: '还没有歌单',
                       actionLabel: '新建歌单',
@@ -912,7 +946,7 @@ class _LibrarySearchSheetState extends State<_LibrarySearchSheet> {
               ],
               const SizedBox(height: 18),
               Expanded(
-                child: _EmptyState(
+                child: EmptyState(
                   icon: history.isEmpty ? Icons.history : Icons.library_music,
                   text: history.isEmpty ? '暂无搜索历史' : '本地歌曲搜索',
                 ),
@@ -1000,7 +1034,9 @@ class _CompactIconButton extends StatelessWidget {
             backgroundColor: selected
                 ? themeAccent(context).withValues(alpha: 0.16)
                 : null,
-            foregroundColor: selected ? themeAccent(context) : appInk,
+            foregroundColor: selected
+                ? themeAccent(context)
+                : themeInk(context),
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(14),
             ),
@@ -1080,7 +1116,7 @@ class _AlbumMatchButton extends StatelessWidget {
               '当前：${controller.matchingAlbumTrackTitle}',
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: const TextStyle(color: appMuted, fontSize: 12),
+              style: TextStyle(color: themeMuted(context), fontSize: 12),
             ),
           ],
           const SizedBox(height: 3),
@@ -1089,7 +1125,7 @@ class _AlbumMatchButton extends StatelessWidget {
             '待确认 $pendingCount · '
             '未找到 ${controller.albumMatchNotFound} · '
             '失败 ${controller.albumMatchFailed}',
-            style: const TextStyle(color: appMuted, fontSize: 12),
+            style: TextStyle(color: themeMuted(context), fontSize: 12),
           ),
           const SizedBox(height: 8),
           OutlinedButton.icon(
@@ -1125,7 +1161,7 @@ class _AlbumMatchButton extends StatelessWidget {
             '${controller.albumMatchUpdated}，待确认 $pendingCount，'
             '未找到 ${controller.albumMatchNotFound}，'
             '失败 ${controller.albumMatchFailed}',
-            style: const TextStyle(color: appMuted, fontSize: 12),
+            style: TextStyle(color: themeMuted(context), fontSize: 12),
           ),
         ],
         if (pendingCount > 0) ...[
@@ -1170,13 +1206,13 @@ class _LibrarySortMenu extends StatelessWidget {
         dimension: 42,
         child: DecoratedBox(
           decoration: BoxDecoration(
-            color: Colors.white,
+            color: themeSurface(context),
             border: Border.all(color: themeLine(context)),
             borderRadius: BorderRadius.circular(14),
           ),
           child: Icon(
             _librarySortIcon(controller.librarySortMode),
-            color: appMuted,
+            color: themeMuted(context),
           ),
         ),
       ),

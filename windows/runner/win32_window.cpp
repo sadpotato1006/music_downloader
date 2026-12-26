@@ -1,5 +1,6 @@
 #include "win32_window.h"
 
+#include <cwchar>
 #include <dwmapi.h>
 #include <flutter_windows.h>
 
@@ -216,6 +217,14 @@ Win32Window::MessageHandler(HWND hwnd,
     case WM_DWMCOLORIZATIONCOLORCHANGED:
       UpdateTheme(hwnd);
       return 0;
+
+    case WM_SETTINGCHANGE:
+      if (lparam != 0 &&
+          wcscmp(reinterpret_cast<const wchar_t*>(lparam),
+                 L"ImmersiveColorSet") == 0) {
+        UpdateTheme(hwnd);
+      }
+      return 0;
   }
 
   return DefWindowProc(window_handle_, message, wparam, lparam);
@@ -272,7 +281,24 @@ void Win32Window::OnDestroy() {
   // No-op; provided for subclasses.
 }
 
+void Win32Window::SetThemePreference(const std::string& mode, bool dark) {
+  if (mode == "system") {
+    forced_dark_mode_.reset();
+  } else {
+    forced_dark_mode_ = dark;
+  }
+  if (window_handle_ != nullptr) {
+    UpdateTheme(window_handle_);
+  }
+}
+
 void Win32Window::UpdateTheme(HWND const window) {
+  if (forced_dark_mode_.has_value()) {
+    BOOL enable_dark_mode = *forced_dark_mode_ ? TRUE : FALSE;
+    DwmSetWindowAttribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE,
+                          &enable_dark_mode, sizeof(enable_dark_mode));
+    return;
+  }
   DWORD light_mode;
   DWORD light_mode_size = sizeof(light_mode);
   LSTATUS result = RegGetValue(HKEY_CURRENT_USER, kGetPreferredBrightnessRegKey,

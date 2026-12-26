@@ -22,6 +22,11 @@ const appThemeIds = [
 String normalizeAppTheme(Object? value) =>
     appThemeIds.contains(value) ? value as String : 'lightGreen';
 
+const appThemeModeIds = ['light', 'dark', 'system'];
+
+String normalizeAppThemeMode(Object? value) =>
+    appThemeModeIds.contains(value) ? value as String : 'system';
+
 class TrackSearchResult {
   const TrackSearchResult({
     required this.id,
@@ -612,6 +617,7 @@ class AppSettings {
     this.preferredFormat = 'mp3',
     this.concurrentDownloads = 1,
     this.theme = 'lightGreen',
+    this.themeMode = 'system',
     this.volume = 100,
     this.autoPlayOnStartup = false,
     this.checkUpdatesOnStartup = true,
@@ -628,6 +634,7 @@ class AppSettings {
   final String preferredFormat;
   final int concurrentDownloads;
   final String theme;
+  final String themeMode;
   final double volume;
   final bool autoPlayOnStartup;
   final bool checkUpdatesOnStartup;
@@ -644,6 +651,7 @@ class AppSettings {
     String? preferredFormat,
     int? concurrentDownloads,
     String? theme,
+    String? themeMode,
     double? volume,
     bool? autoPlayOnStartup,
     bool? checkUpdatesOnStartup,
@@ -660,6 +668,7 @@ class AppSettings {
       preferredFormat: preferredFormat ?? this.preferredFormat,
       concurrentDownloads: concurrentDownloads ?? this.concurrentDownloads,
       theme: normalizeAppTheme(theme ?? this.theme),
+      themeMode: normalizeAppThemeMode(themeMode ?? this.themeMode),
       volume: volume ?? this.volume,
       autoPlayOnStartup: autoPlayOnStartup ?? this.autoPlayOnStartup,
       checkUpdatesOnStartup:
@@ -684,6 +693,7 @@ class AppSettings {
     'preferredFormat': preferredFormat,
     'concurrentDownloads': concurrentDownloads,
     'theme': normalizeAppTheme(theme),
+    'themeMode': normalizeAppThemeMode(themeMode),
     'volume': volume,
     'autoPlayOnStartup': autoPlayOnStartup,
     'checkUpdatesOnStartup': checkUpdatesOnStartup,
@@ -704,6 +714,7 @@ class AppSettings {
       preferredFormat: json['preferredFormat'] as String? ?? 'mp3',
       concurrentDownloads: json['concurrentDownloads'] as int? ?? 1,
       theme: normalizeAppTheme(json['theme']),
+      themeMode: normalizeAppThemeMode(json['themeMode']),
       volume: (json['volume'] as num?)?.toDouble() ?? 100,
       autoPlayOnStartup: json['autoPlayOnStartup'] as bool? ?? false,
       checkUpdatesOnStartup: json['checkUpdatesOnStartup'] as bool? ?? true,

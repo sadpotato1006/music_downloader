@@ -3,8 +3,15 @@ part of '../app_controller.dart';
 /// Immutable projections consumed by the shell. Collections are replaced by
 /// their owning controllers; progress and lyric ticks keep separate listeners.
 extension AppControllerViewState on AppController {
-  Object get miniPlayerViewState =>
-      (currentItem, player.isPlaying, queue.isNotEmpty, playbackHealthView);
+  Object get miniPlayerViewState => (
+    currentItem,
+    player.isPlaying,
+    queue.isNotEmpty,
+    queue.length > 1,
+    repeatMode,
+    shuffleEnabled,
+    playbackHealthView,
+  );
 
   Object get playbackHealthView =>
       (currentPlaybackHealth.buffering, currentPlaybackHealth.error);

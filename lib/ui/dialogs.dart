@@ -171,7 +171,7 @@ Future<void> _showPendingAlbumMatchesSheet(
     context: context,
     useSafeArea: true,
     isScrollControlled: true,
-    backgroundColor: Colors.white,
+    backgroundColor: themeSurface(context),
     shape: const RoundedRectangleBorder(
       borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
     ),
@@ -307,7 +307,7 @@ class _PendingAlbumMatchesSheetState extends State<_PendingAlbumMatchesSheet> {
                       : '${pending.artist} · ${pending.title}',
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(color: appMuted),
+                  style: TextStyle(color: themeMuted(context)),
                 ),
                 const SizedBox(height: 12),
                 Expanded(
@@ -338,7 +338,9 @@ class _PendingAlbumMatchesSheetState extends State<_PendingAlbumMatchesSheet> {
                           selected
                               ? Icons.radio_button_checked
                               : Icons.radio_button_off,
-                          color: selected ? themeAccent(context) : appMuted,
+                          color: selected
+                              ? themeAccent(context)
+                              : themeMuted(context),
                         ),
                         title: Text(candidate.album),
                         subtitle: Text(info),
@@ -368,11 +370,11 @@ class _PendingAlbumMatchesSheetState extends State<_PendingAlbumMatchesSheet> {
                           ? null
                           : () => _apply(pending),
                       icon: _isApplying
-                          ? const SizedBox.square(
+                          ? SizedBox.square(
                               dimension: 16,
                               child: CircularProgressIndicator(
                                 strokeWidth: 2,
-                                color: Colors.white,
+                                color: Theme.of(context).colorScheme.onPrimary,
                               ),
                             )
                           : const Icon(Icons.check),
@@ -469,6 +471,224 @@ Future<void> _confirmRemoveDownloadedRecord(
   }
 }
 
+void _handleLibraryTrackAction(
+  BuildContext context,
+  AppController controller,
+  DownloadedTrack track,
+  _LibraryTrackAction action,
+) {
+  switch (action) {
+    case _LibraryTrackAction.toggleFavorite:
+      unawaited(controller.toggleFavorite(track));
+      return;
+    case _LibraryTrackAction.addToPlaylist:
+      _showAddToPlaylistSheet(context, controller, track);
+      return;
+    case _LibraryTrackAction.edit:
+      _showEditDownloadedTrackDialog(context, controller, track);
+      return;
+    case _LibraryTrackAction.fetchAlbum:
+      unawaited(_fetchAlbumForDownloadedTrack(context, controller, track));
+      return;
+    case _LibraryTrackAction.openFile:
+      controller.openDownloadedFile(track);
+      return;
+    case _LibraryTrackAction.revealFile:
+      controller.revealDownloadedFile(track);
+      return;
+    case _LibraryTrackAction.deleteFile:
+      unawaited(_confirmDeleteDownloadedTrack(context, controller, track));
+      return;
+    case _LibraryTrackAction.removeRecord:
+      unawaited(_confirmRemoveDownloadedRecord(context, controller, track));
+      return;
+  }
+}
+
+List<PopupMenuEntry<_LibraryTrackAction>> _buildLibraryTrackActionItems(
+  AppController controller,
+  DownloadedTrack track,
+) {
+  final favorite = controller.isFavorite(track);
+  return [
+    PopupMenuItem(
+      value: _LibraryTrackAction.toggleFavorite,
+      child: _MoreActionLabel(
+        icon: favorite ? Icons.favorite : Icons.favorite_border,
+        label: favorite ? '取消喜欢' : '添加到我喜欢',
+      ),
+    ),
+    const PopupMenuItem(
+      value: _LibraryTrackAction.addToPlaylist,
+      child: _MoreActionLabel(icon: Icons.playlist_add, label: '加入歌单'),
+    ),
+    const PopupMenuItem(
+      value: _LibraryTrackAction.edit,
+      child: _MoreActionLabel(icon: Icons.edit_outlined, label: '编辑信息'),
+    ),
+    const PopupMenuItem(
+      value: _LibraryTrackAction.fetchAlbum,
+      child: _MoreActionLabel(icon: Icons.manage_search, label: '获取专辑名称'),
+    ),
+    const PopupMenuItem(
+      value: _LibraryTrackAction.openFile,
+      child: _MoreActionLabel(icon: Icons.open_in_new, label: '打开文件'),
+    ),
+    const PopupMenuItem(
+      value: _LibraryTrackAction.revealFile,
+      child: _MoreActionLabel(icon: Icons.folder_open, label: '打开位置'),
+    ),
+    const PopupMenuItem(
+      value: _LibraryTrackAction.deleteFile,
+      child: _MoreActionLabel(
+        icon: Icons.delete_forever_outlined,
+        label: '删除歌曲',
+        destructive: true,
+      ),
+    ),
+    const PopupMenuItem(
+      value: _LibraryTrackAction.removeRecord,
+      child: _MoreActionLabel(
+        icon: Icons.playlist_remove,
+        label: '删除记录',
+        destructive: true,
+      ),
+    ),
+  ];
+}
+
+enum _LibraryContextExtraAction { play, queueNext, removeFromPlaylist }
+
+Future<void> _showLibraryTrackContextMenu(
+  BuildContext context,
+  AppController controller,
+  DownloadedTrack track,
+  Offset globalPosition, {
+  String? playlistId,
+}) async {
+  final isBusy =
+      controller.isDeletingDownloadedTrack(track) ||
+      controller.isMatchingAlbumForTrack(track) ||
+      controller.isLibraryBatchRunning;
+  if (isBusy) return;
+  final overlay = Overlay.of(context).context.findRenderObject() as RenderBox?;
+  if (overlay == null) return;
+  final queueNextDisabled = controller.preparingQueueNextId == track.id;
+  final items = <PopupMenuEntry<Object>>[
+    const PopupMenuItem<Object>(
+      value: _LibraryContextExtraAction.play,
+      child: _MoreActionLabel(icon: Icons.play_arrow_outlined, label: '立即播放'),
+    ),
+    PopupMenuItem<Object>(
+      value: _LibraryContextExtraAction.queueNext,
+      enabled: !queueNextDisabled,
+      child: const _MoreActionLabel(icon: Icons.playlist_add, label: '下一首播放'),
+    ),
+    if (playlistId != null)
+      const PopupMenuItem<Object>(
+        value: _LibraryContextExtraAction.removeFromPlaylist,
+        child: _MoreActionLabel(
+          icon: Icons.remove_circle_outline,
+          label: '从歌单移除',
+        ),
+      ),
+    const PopupMenuDivider(height: 8),
+    ..._buildLibraryTrackActionItems(controller, track),
+  ];
+  final selected = await showMenu<Object>(
+    context: context,
+    position: RelativeRect.fromRect(
+      Rect.fromLTWH(globalPosition.dx, globalPosition.dy, 0, 0),
+      Offset.zero & overlay.size,
+    ),
+    color: themeSurface(context),
+    elevation: 8,
+    shape: RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(14),
+      side: BorderSide(color: themeLine(context)),
+    ),
+    items: items,
+  );
+  if (selected == null || !context.mounted) return;
+  if (selected is _LibraryTrackAction) {
+    _handleLibraryTrackAction(context, controller, track, selected);
+    return;
+  }
+  if (selected is _LibraryContextExtraAction) {
+    switch (selected) {
+      case _LibraryContextExtraAction.play:
+        unawaited(controller.playDownloaded(track));
+      case _LibraryContextExtraAction.queueNext:
+        unawaited(controller.queueDownloadedNext(track));
+      case _LibraryContextExtraAction.removeFromPlaylist:
+        if (playlistId != null) {
+          unawaited(
+            controller.setTrackInPlaylist(playlistId, track, included: false),
+          );
+        }
+    }
+  }
+}
+
+enum _SearchTrackContextAction { play, queueNext, download }
+
+Future<void> _showSearchTrackContextMenu(
+  BuildContext context,
+  AppController controller,
+  TrackSearchResult result,
+  Offset globalPosition, {
+  required VoidCallback onDownload,
+}) async {
+  final overlay = Overlay.of(context).context.findRenderObject() as RenderBox?;
+  if (overlay == null) return;
+  final preparingPlay =
+      controller.preparingPlaybackKey == controller.searchPlaybackKey(result);
+  final preparingQueue = controller.preparingQueueNextId == result.id;
+  final preparingDownload = controller.preparingDownloadId == result.id;
+  final selected = await showMenu<_SearchTrackContextAction>(
+    context: context,
+    position: RelativeRect.fromRect(
+      Rect.fromLTWH(globalPosition.dx, globalPosition.dy, 0, 0),
+      Offset.zero & overlay.size,
+    ),
+    color: themeSurface(context),
+    elevation: 8,
+    shape: RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(14),
+      side: BorderSide(color: themeLine(context)),
+    ),
+    items: [
+      PopupMenuItem(
+        value: _SearchTrackContextAction.play,
+        enabled: !preparingPlay,
+        child: const _MoreActionLabel(
+          icon: Icons.play_arrow_outlined,
+          label: '立即播放',
+        ),
+      ),
+      PopupMenuItem(
+        value: _SearchTrackContextAction.queueNext,
+        enabled: !preparingQueue,
+        child: const _MoreActionLabel(icon: Icons.playlist_add, label: '下一首播放'),
+      ),
+      PopupMenuItem(
+        value: _SearchTrackContextAction.download,
+        enabled: !preparingDownload,
+        child: const _MoreActionLabel(icon: Icons.download, label: '下载歌曲'),
+      ),
+    ],
+  );
+  if (selected == null || !context.mounted) return;
+  switch (selected) {
+    case _SearchTrackContextAction.play:
+      unawaited(controller.playSearchResult(result));
+    case _SearchTrackContextAction.queueNext:
+      unawaited(controller.queueSearchResultNext(result));
+    case _SearchTrackContextAction.download:
+      onDownload();
+  }
+}
+
 class _LibraryMoreActions extends StatelessWidget {
   const _LibraryMoreActions({required this.controller, required this.track});
 
@@ -499,96 +719,14 @@ class _LibraryMoreActions extends StatelessWidget {
                 ),
               )
             : const Icon(Icons.more_horiz),
-        iconColor: appInk,
-        color: Colors.white,
+        iconColor: themeInk(context),
+        color: themeSurface(context),
         elevation: 8,
         offset: const Offset(0, 8),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-        onSelected: (action) {
-          switch (action) {
-            case _LibraryTrackAction.toggleFavorite:
-              unawaited(controller.toggleFavorite(track));
-              return;
-            case _LibraryTrackAction.addToPlaylist:
-              _showAddToPlaylistSheet(context, controller, track);
-              return;
-            case _LibraryTrackAction.edit:
-              _showEditDownloadedTrackDialog(context, controller, track);
-              return;
-            case _LibraryTrackAction.fetchAlbum:
-              unawaited(
-                _fetchAlbumForDownloadedTrack(context, controller, track),
-              );
-              return;
-            case _LibraryTrackAction.openFile:
-              controller.openDownloadedFile(track);
-              return;
-            case _LibraryTrackAction.revealFile:
-              controller.revealDownloadedFile(track);
-              return;
-            case _LibraryTrackAction.deleteFile:
-              unawaited(
-                _confirmDeleteDownloadedTrack(context, controller, track),
-              );
-              return;
-            case _LibraryTrackAction.removeRecord:
-              unawaited(
-                _confirmRemoveDownloadedRecord(context, controller, track),
-              );
-              return;
-          }
-        },
-        itemBuilder: (context) {
-          final favorite = controller.isFavorite(track);
-          return [
-            PopupMenuItem(
-              value: _LibraryTrackAction.toggleFavorite,
-              child: _MoreActionLabel(
-                icon: favorite ? Icons.favorite : Icons.favorite_border,
-                label: favorite ? '取消喜欢' : '添加到我喜欢',
-              ),
-            ),
-            const PopupMenuItem(
-              value: _LibraryTrackAction.addToPlaylist,
-              child: _MoreActionLabel(icon: Icons.playlist_add, label: '加入歌单'),
-            ),
-            const PopupMenuItem(
-              value: _LibraryTrackAction.edit,
-              child: _MoreActionLabel(icon: Icons.edit_outlined, label: '编辑信息'),
-            ),
-            const PopupMenuItem(
-              value: _LibraryTrackAction.fetchAlbum,
-              child: _MoreActionLabel(
-                icon: Icons.manage_search,
-                label: '获取专辑名称',
-              ),
-            ),
-            const PopupMenuItem(
-              value: _LibraryTrackAction.openFile,
-              child: _MoreActionLabel(icon: Icons.open_in_new, label: '打开文件'),
-            ),
-            const PopupMenuItem(
-              value: _LibraryTrackAction.revealFile,
-              child: _MoreActionLabel(icon: Icons.folder_open, label: '打开位置'),
-            ),
-            const PopupMenuItem(
-              value: _LibraryTrackAction.deleteFile,
-              child: _MoreActionLabel(
-                icon: Icons.delete_forever_outlined,
-                label: '删除歌曲',
-                destructive: true,
-              ),
-            ),
-            const PopupMenuItem(
-              value: _LibraryTrackAction.removeRecord,
-              child: _MoreActionLabel(
-                icon: Icons.playlist_remove,
-                label: '删除记录',
-                destructive: true,
-              ),
-            ),
-          ];
-        },
+        onSelected: (action) =>
+            _handleLibraryTrackAction(context, controller, track, action),
+        itemBuilder: (_) => _buildLibraryTrackActionItems(controller, track),
       ),
     );
   }
@@ -607,7 +745,7 @@ class _MoreActionLabel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final color = destructive ? Colors.redAccent : appInk;
+    final color = destructive ? Colors.redAccent : themeInk(context);
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -624,11 +762,14 @@ class _MoreActionLabel extends StatelessWidget {
 
 class _IconAction extends StatelessWidget {
   const _IconAction({
+    super.key,
     required this.tooltip,
     required this.icon,
     required this.onPressed,
     this.selected = false,
     this.size = 38,
+    this.iconSize,
+    this.shrinkWrap = false,
   });
 
   final String tooltip;
@@ -636,6 +777,8 @@ class _IconAction extends StatelessWidget {
   final VoidCallback? onPressed;
   final bool selected;
   final double size;
+  final double? iconSize;
+  final bool shrinkWrap;
 
   @override
   Widget build(BuildContext context) {
@@ -645,13 +788,17 @@ class _IconAction extends StatelessWidget {
         onPressed: onPressed,
         style: IconButton.styleFrom(
           fixedSize: Size(size, size),
+          minimumSize: shrinkWrap ? Size(size, size) : null,
+          tapTargetSize: shrinkWrap
+              ? MaterialTapTargetSize.shrinkWrap
+              : null,
           padding: EdgeInsets.zero,
           backgroundColor: selected
               ? themeAccent(context).withValues(alpha: 0.22)
               : null,
-          foregroundColor: selected ? themeAccent(context) : appInk,
+          foregroundColor: selected ? themeAccent(context) : themeInk(context),
         ),
-        icon: Icon(icon),
+        icon: Icon(icon, size: iconSize),
       ),
     );
   }

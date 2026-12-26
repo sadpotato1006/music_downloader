@@ -1,9 +1,9 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:ui' show PlatformDispatcher;
+import 'dart:ui' show FontFeature, PlatformDispatcher;
 
-import 'package:flutter/cupertino.dart' hide RepeatMode;
-import 'package:flutter/foundation.dart' show listEquals, compute;
+import 'package:flutter/foundation.dart'
+    show ValueListenable, compute, listEquals;
 import 'package:flutter/material.dart' hide RepeatMode;
 import 'package:flutter/rendering.dart' show ScrollDirection;
 import 'package:flutter/services.dart';
@@ -17,18 +17,22 @@ import 'anyshare_auth.dart';
 import 'anyshare_client.dart';
 import 'app_info.dart';
 import 'app_controller.dart';
+import 'ui/diagnostics.dart';
 import 'ui/lyrics_settings.dart';
 import 'ui/linux_desktop_settings.dart';
+import 'ui/playlist_transfer.dart';
 import 'ui/settings.dart';
 import 'ui/settings_save_notice.dart';
 import 'ui/selected_builder.dart';
 import 'ui/theme.dart';
 import 'ui/components.dart';
 
+export 'ui/diagnostics.dart' show DiagnosticsPage;
 export 'ui/theme.dart' show qingTingTheme;
 import 'app_log.dart';
 import 'cloud_login_helpers.dart';
 import 'cloud_sync_service.dart' show CloudSyncProgress;
+import 'cover_cache_service.dart';
 import 'desktop_lyrics_service.dart';
 import 'gequbao_source.dart';
 import 'lyric_parser.dart';
@@ -47,14 +51,15 @@ import 'windows_update_bridge.dart';
 part 'ui/search_download.dart';
 part 'ui/library.dart';
 part 'ui/library_batch.dart';
-part 'ui/playlist_transfer.dart';
 
 part 'ui/settings_integration.dart';
 
 part 'ui/cloud_sync.dart';
-part 'ui/playback.dart';
+part 'ui/mini_player.dart';
+part 'ui/track_widgets.dart';
+part 'ui/lyrics_sheet.dart';
+part 'ui/queue_sheet.dart';
 part 'ui/dialogs.dart';
-part 'ui/diagnostics.dart';
 part 'ui/software_update.dart';
 
 const _appLifecycleChannel = MethodChannel('qingting/app_lifecycle');
@@ -99,7 +104,6 @@ Future<void> main() async {
   };
   await AppLog.instance.initialize();
   AppLog.instance.info('app', '青听启动', detail: 'version=$appVersion');
-  SystemChrome.setSystemUIOverlayStyle(systemUiOverlayStyle);
   MediaKit.ensureInitialized();
   runApp(const QingTingApp());
 }
@@ -194,32 +198,33 @@ class _QingTingAppState extends State<QingTingApp> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
-    return AnnotatedRegion<SystemUiOverlayStyle>(
-      value: systemUiOverlayStyle,
-      child: MaterialApp(
-        debugShowCheckedModeBanner: false,
-        title: '青听',
-        locale: const Locale('zh', 'CN'),
-        supportedLocales: const [Locale('zh', 'CN'), Locale('en', 'US')],
-        localizationsDelegates: GlobalMaterialLocalizations.delegates,
-        builder: (context, child) =>
-            AppThemeScope(theme: controller.preferences.theme, child: child!),
-        theme: qingTingTheme(),
-        home: SelectedBuilder(
-          listenable: controller,
-          select: () => (controller.bootstrapStatus, controller.bootstrapError),
-          child: HomeShell(controller: controller),
-          builder: (context, child) {
-            return switch (controller.bootstrapStatus) {
-              AppBootstrapStatus.loading => const _StartupStatusPage(),
-              AppBootstrapStatus.error => _StartupStatusPage(
-                error: controller.bootstrapError,
-                onRetry: () => unawaited(_bootstrap()),
-              ),
-              AppBootstrapStatus.ready => child!,
-            };
-          },
-        ),
+    return MaterialApp(
+      debugShowCheckedModeBanner: false,
+      title: '青听',
+      locale: const Locale('zh', 'CN'),
+      supportedLocales: const [Locale('zh', 'CN'), Locale('en', 'US')],
+      localizationsDelegates: GlobalMaterialLocalizations.delegates,
+      builder: (context, child) => AppThemeScope(
+        theme: controller.preferences.theme,
+        themeMode: controller.preferences.themeMode,
+        child: child!,
+      ),
+      theme: qingTingTheme(),
+      darkTheme: qingTingTheme(brightness: Brightness.dark),
+      home: SelectedBuilder(
+        listenable: controller,
+        select: () => (controller.bootstrapStatus, controller.bootstrapError),
+        child: HomeShell(controller: controller),
+        builder: (context, child) {
+          return switch (controller.bootstrapStatus) {
+            AppBootstrapStatus.loading => const _StartupStatusPage(),
+            AppBootstrapStatus.error => _StartupStatusPage(
+              error: controller.bootstrapError,
+              onRetry: () => unawaited(_bootstrap()),
+            ),
+            AppBootstrapStatus.ready => child!,
+          };
+        },
       ),
     );
   }
@@ -264,7 +269,7 @@ class _StartupStatusPage extends StatelessWidget {
                   Text(
                     error ?? '正在恢复设置、曲库、播放队列和下载任务…',
                     textAlign: TextAlign.center,
-                    style: const TextStyle(color: appMuted),
+                    style: TextStyle(color: themeMuted(context)),
                   ),
                   if (failed) ...[
                     const SizedBox(height: 20),
@@ -305,6 +310,8 @@ class _HomeShellState extends State<HomeShell> {
   int _navigationRevision = 0;
   Timer? _toastTimer;
   final _toastMessage = ValueNotifier<String?>(null);
+  final _searchFocusRequests = ValueNotifier<int>(0);
+  final _librarySearchRequests = ValueNotifier<int>(0);
   String? _scheduledToastMessage;
   bool _shortcutsRegistered = false;
 
@@ -336,7 +343,6 @@ class _HomeShellState extends State<HomeShell> {
     if (!mounted || !_desktopShortcutsEnabled) return false;
     final route = ModalRoute.of(context);
     if (route != null && !route.isCurrent) return false;
-    if (_isEditingText()) return false;
 
     final isDown = event is KeyDownEvent;
     final isRepeat = event is KeyRepeatEvent;
@@ -344,6 +350,13 @@ class _HomeShellState extends State<HomeShell> {
 
     final keyboard = HardwareKeyboard.instance;
     final key = event.logicalKey;
+
+    if (isDown && key == LogicalKeyboardKey.escape && _isEditingText()) {
+      FocusManager.instance.primaryFocus?.unfocus();
+      return true;
+    }
+
+    if (_isEditingText()) return false;
 
     if (keyboard.isAltPressed || keyboard.isMetaPressed) return false;
 
@@ -370,6 +383,21 @@ class _HomeShellState extends State<HomeShell> {
 
     if (!isDown) return false;
 
+    if (key == LogicalKeyboardKey.keyM) {
+      unawaited(controller.toggleMute());
+      return true;
+    }
+    if (key == LogicalKeyboardKey.keyF) {
+      if (controller.selectedIndex == 2) {
+        _librarySearchRequests.value++;
+      } else {
+        if (controller.selectedIndex != 0) {
+          controller.selectIndex(0);
+        }
+        _searchFocusRequests.value++;
+      }
+      return true;
+    }
     if (key == LogicalKeyboardKey.arrowLeft) {
       unawaited(controller.playPrevious());
       return true;
@@ -427,6 +455,8 @@ class _HomeShellState extends State<HomeShell> {
     }
     _toastTimer?.cancel();
     _toastMessage.dispose();
+    _searchFocusRequests.dispose();
+    _librarySearchRequests.dispose();
     controller.removeListener(_handleControllerChanged);
     _pageController.dispose();
     super.dispose();
@@ -483,6 +513,7 @@ class _HomeShellState extends State<HomeShell> {
   Widget build(BuildContext context) {
     return AppThemeScope(
       theme: controller.preferences.theme,
+      themeMode: controller.preferences.themeMode,
       child: _buildShell(context),
     );
   }
@@ -517,7 +548,10 @@ class _HomeShellState extends State<HomeShell> {
                             controller: controller,
                             index: 0,
                             select: () => controller.searchViewState,
-                            builder: (_) => SearchPage(controller: controller),
+                            builder: (_) => SearchPage(
+                              controller: controller,
+                              focusRequests: _searchFocusRequests,
+                            ),
                           ),
                           _ActiveControllerPage(
                             controller: controller,
@@ -533,7 +567,10 @@ class _HomeShellState extends State<HomeShell> {
                             controller: controller,
                             index: 2,
                             select: () => controller.libraryViewState,
-                            builder: (_) => LibraryPage(controller: controller),
+                            builder: (_) => LibraryPage(
+                              controller: controller,
+                              searchRequests: _librarySearchRequests,
+                            ),
                           ),
                           SettingsPage(controller: controller),
                         ],
@@ -552,7 +589,8 @@ class _HomeShellState extends State<HomeShell> {
                 ],
               ),
             ),
-            _DesktopLyricsOverlay(controller: controller),
+            if (DesktopLyricsService.isSupported)
+              _DesktopLyricsOverlay(controller: controller),
             if (controller.updates != null)
               _UpdateOverlay(controller: controller),
             Positioned(
@@ -702,12 +740,14 @@ class _QingTingToast extends StatelessWidget {
           color: Colors.transparent,
           child: DecoratedBox(
             decoration: BoxDecoration(
-              color: Colors.white,
+              color: themeSurface(context),
               borderRadius: BorderRadius.circular(16),
               border: Border.all(color: themeLine(context)),
               boxShadow: [
                 BoxShadow(
-                  color: Colors.black.withValues(alpha: 0.10),
+                  color: Colors.black.withValues(
+                    alpha: isDarkTheme(context) ? 0.32 : 0.10,
+                  ),
                   blurRadius: 24,
                   offset: const Offset(0, 10),
                 ),
@@ -737,8 +777,8 @@ class _QingTingToast extends StatelessWidget {
                       message,
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        color: appInk,
+                      style: TextStyle(
+                        color: themeInk(context),
                         fontSize: 13,
                         fontWeight: FontWeight.w600,
                       ),
@@ -1116,7 +1156,7 @@ class _TopNavItem extends StatelessWidget {
                 Icon(
                   destination.icon,
                   size: 19,
-                  color: selected ? themeAccent(context) : appMuted,
+                  color: selected ? themeAccent(context) : themeMuted(context),
                 ),
                 SizedBox(width: compact ? 4 : 8),
                 Flexible(
@@ -1126,7 +1166,7 @@ class _TopNavItem extends StatelessWidget {
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       fontSize: compact ? 12.5 : 13,
-                      color: selected ? appInk : appMuted,
+                      color: selected ? themeInk(context) : themeMuted(context),
                       fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
                     ),
                   ),

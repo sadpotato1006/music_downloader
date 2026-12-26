@@ -20,16 +20,32 @@ class SettingsPage extends StatelessWidget {
       builder: (context, _) => _SettingsLibraryTools(controller: controller),
     ),
     platformSettings: Platform.isLinux
-        ? SelectedBuilder(
-            listenable: controller,
-            select: () => controller.selectedIndex == 3,
-            builder: (_, _) =>
-                LinuxDesktopSettings(active: controller.selectedIndex == 3),
-          )
+        ? const LinuxDesktopSettings(active: true)
         : null,
     updatePanel: controller.updates == null
         ? null
         : _SoftwareUpdatePanel(controller: controller),
+    updateSummary: controller.updates == null
+        ? null
+        : AnimatedBuilder(
+            animation: controller.updates!,
+            builder: (context, _) {
+              final updates = controller.updates!;
+              final hasNew =
+                  updates.release != null ||
+                  updates.status == AppUpdateStatus.ready;
+              return Text(
+                hasNew ? '发现新版本' : 'v$appReleaseVersion',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: hasNew ? FontWeight.w700 : FontWeight.normal,
+                  color: hasNew ? themeAccent(context) : themeMuted(context),
+                ),
+              );
+            },
+          ),
     lyricsButton: AnimatedBuilder(
       animation: controller.preferences,
       builder: (context, _) => LyricsSettingsButton(
@@ -38,7 +54,7 @@ class SettingsPage extends StatelessWidget {
           context: context,
           useSafeArea: true,
           isScrollControlled: true,
-          backgroundColor: Colors.white,
+          backgroundColor: themeSurface(context),
           shape: const RoundedRectangleBorder(
             borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
           ),
@@ -53,14 +69,38 @@ class SettingsPage extends StatelessWidget {
           (controller.settings?.cloudFolderName, controller.isCloudSyncing),
       builder: (context, _) {
         final folder = controller.settings?.cloudFolderName ?? '';
+        final status = controller.isCloudSyncing
+            ? '正在同步…'
+            : folder.isEmpty
+            ? '未连接'
+            : folder;
         return ListTile(
-          contentPadding: EdgeInsets.zero,
-          leading: Icon(Icons.cloud_sync_outlined, color: themeAccent(context)),
-          title: Text(folder.isEmpty ? '连接北科云盘' : '同步文件夹：$folder'),
-          subtitle: Text(
-            controller.isCloudSyncing ? '正在同步歌曲…' : '启动时自动同步，也可手动同步',
+          key: const ValueKey('settings-entry-sync'),
+          contentPadding: const EdgeInsets.symmetric(
+            horizontal: 16,
+            vertical: 4,
           ),
-          trailing: const Icon(Icons.chevron_right),
+          leading: Icon(Icons.cloud_sync_outlined, color: themeAccent(context)),
+          title: const Text(
+            '北科云盘同步',
+            style: TextStyle(fontWeight: FontWeight.w600),
+          ),
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 160),
+                child: Text(
+                  status,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 13, color: themeMuted(context)),
+                ),
+              ),
+              const SizedBox(width: 4),
+              Icon(Icons.chevron_right, color: themeMuted(context)),
+            ],
+          ),
           onTap: () => Navigator.of(context).push(
             MaterialPageRoute<void>(
               builder: (_) => CloudSyncPage(controller: controller),

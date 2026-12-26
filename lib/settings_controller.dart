@@ -15,7 +15,8 @@ class SettingsController extends ChangeNotifier
     AppSettings? initial = const AppSettings(downloadDirectory: ''),
   }) : platform = platform ?? SettingsPlatformService(),
        _value = initial,
-       _theme = ValueNotifier(normalizeAppTheme(initial?.theme)) {
+       _theme = ValueNotifier(normalizeAppTheme(initial?.theme)),
+       _themeMode = ValueNotifier(normalizeAppThemeMode(initial?.themeMode)) {
     _persistence = SettingsPersistence(
       current: () => _value,
       save: save,
@@ -26,6 +27,7 @@ class SettingsController extends ChangeNotifier
   final SettingsPlatformService platform;
   late final SettingsPersistence _persistence;
   final ValueNotifier<String> _theme;
+  final ValueNotifier<String> _themeMode;
   AppSettings? _value;
   bool _disposed = false;
   final _saveState = ValueNotifier<SettingsSaveState>((
@@ -56,12 +58,14 @@ class SettingsController extends ChangeNotifier
   @override
   AppSettings? get value => _value;
   ValueListenable<String> get theme => _theme;
+  ValueListenable<String> get themeMode => _themeMode;
 
   /// Restores a snapshot without scheduling a write (bootstrap/test fixtures).
   void restore(AppSettings? value) {
     if (_disposed || identical(_value, value)) return;
     _value = value;
     _theme.value = normalizeAppTheme(value?.theme);
+    _themeMode.value = normalizeAppThemeMode(value?.themeMode);
     notifyListeners();
   }
 
@@ -91,6 +95,12 @@ class SettingsController extends ChangeNotifier
     final next = normalizeAppTheme(theme);
     if (_value?.theme == next) return;
     update((value) => value.copyWith(theme: next));
+  }
+
+  void setThemeMode(String themeMode) {
+    final next = normalizeAppThemeMode(themeMode);
+    if (_value?.themeMode == next) return;
+    update((value) => value.copyWith(themeMode: next));
   }
 
   Future<void> setAutoPlayOnStartup(bool enabled) =>
@@ -132,6 +142,7 @@ class SettingsController extends ChangeNotifier
     _disposed = true;
     _persistence.cancelTimer();
     _theme.dispose();
+    _themeMode.dispose();
     _saveState.dispose();
     super.dispose();
   }

@@ -1,9 +1,14 @@
 part of '../main.dart';
 
 class SearchPage extends StatefulWidget {
-  const SearchPage({super.key, required this.controller});
+  const SearchPage({
+    super.key,
+    required this.controller,
+    this.focusRequests,
+  });
 
   final AppController controller;
+  final ValueListenable<int>? focusRequests;
 
   @override
   State<SearchPage> createState() => _SearchPageState();
@@ -19,14 +24,34 @@ class _SearchPageState extends State<SearchPage> {
   void initState() {
     super.initState();
     searchFocusNode.addListener(_handleSearchFocusChanged);
+    widget.focusRequests?.addListener(_handleFocusRequested);
+  }
+
+  @override
+  void didUpdateWidget(covariant SearchPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.focusRequests != widget.focusRequests) {
+      oldWidget.focusRequests?.removeListener(_handleFocusRequested);
+      widget.focusRequests?.addListener(_handleFocusRequested);
+    }
   }
 
   @override
   void dispose() {
+    widget.focusRequests?.removeListener(_handleFocusRequested);
     searchFocusNode.removeListener(_handleSearchFocusChanged);
     searchFocusNode.dispose();
     textController.dispose();
     super.dispose();
+  }
+
+  void _handleFocusRequested() {
+    if (!mounted) return;
+    searchFocusNode.requestFocus();
+    textController.selection = TextSelection(
+      baseOffset: 0,
+      extentOffset: textController.text.length,
+    );
   }
 
   void _handleSearchFocusChanged() {
@@ -51,9 +76,12 @@ class _SearchPageState extends State<SearchPage> {
       children: [
         Row(
           children: [
-            const Text(
+            Text(
               '音乐来源',
-              style: TextStyle(color: appMuted, fontWeight: FontWeight.w700),
+              style: TextStyle(
+                color: themeMuted(context),
+                fontWeight: FontWeight.w700,
+              ),
             ),
             const Spacer(),
             OutlinedButton.icon(
@@ -146,6 +174,15 @@ class _SearchPageState extends State<SearchPage> {
                         onTap: preparing
                             ? null
                             : () => controller.playSearchResult(result),
+                        onSecondaryTapDown: (details) => unawaited(
+                          _showSearchTrackContextMenu(
+                            context,
+                            controller,
+                            result,
+                            details.globalPosition,
+                            onDownload: () => _startDownload(context, result),
+                          ),
+                        ),
                         trailing: [
                           _IconAction(
                             tooltip: '下一首播放',
@@ -196,7 +233,7 @@ class _SearchPageState extends State<SearchPage> {
       );
     }
     if (controller.searchQuery.isEmpty && controller.searchError == null) {
-      return const _EmptyState(icon: Icons.music_note, text: '输入关键词开始搜索');
+      return const EmptyState(icon: Icons.music_note, text: '输入关键词开始搜索');
     }
     final canSwitch =
         controller.canSwitchSource &&
@@ -326,12 +363,14 @@ class _SearchHistoryDropdown extends StatelessWidget {
         constraints: const BoxConstraints(maxHeight: 220),
         child: DecoratedBox(
           decoration: BoxDecoration(
-            color: Colors.white,
+            color: themeSurface(context),
             borderRadius: BorderRadius.circular(14),
             border: Border.all(color: themeLine(context)),
             boxShadow: [
               BoxShadow(
-                color: Colors.black.withValues(alpha: 0.06),
+                color: Colors.black.withValues(
+                  alpha: isDarkTheme(context) ? 0.28 : 0.06,
+                ),
                 blurRadius: 18,
                 offset: const Offset(0, 8),
               ),
@@ -353,7 +392,11 @@ class _SearchHistoryDropdown extends StatelessWidget {
                 final item = history[index];
                 return ListTile(
                   dense: true,
-                  leading: const Icon(Icons.history, size: 18, color: appMuted),
+                  leading: Icon(
+                    Icons.history,
+                    size: 18,
+                    color: themeMuted(context),
+                  ),
                   title: Text(
                     item,
                     maxLines: 1,
@@ -395,7 +438,7 @@ class DownloadsPage extends StatelessWidget {
                 ),
                 const SizedBox(height: 12),
                 const Expanded(
-                  child: _EmptyState(icon: Icons.downloading, text: '还没有下载任务'),
+                  child: EmptyState(icon: Icons.downloading, text: '还没有下载任务'),
                 ),
               ],
             )
@@ -512,7 +555,7 @@ class _TaskTile extends StatelessWidget {
                 : '${_formatBytes(task.receivedBytes)} / ${_formatBytes(task.totalBytes!)}',
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: const TextStyle(color: appMuted, fontSize: 12),
+            style: TextStyle(color: themeMuted(context), fontSize: 12),
           ),
         ],
       ),

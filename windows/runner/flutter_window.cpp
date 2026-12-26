@@ -285,6 +285,26 @@ bool FlutterWindow::OnCreate() {
   app_lifecycle_channel_->SetMethodCallHandler(
       [this](const flutter::MethodCall<flutter::EncodableValue>& call,
              std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result) {
+        if (call.method_name() == "setWindowTheme") {
+          const auto* arguments = call.arguments();
+          const auto* map =
+              arguments ? std::get_if<flutter::EncodableMap>(arguments)
+                        : nullptr;
+          if (!map) {
+            result->Error("bad_args", "Expected a theme map.");
+            return;
+          }
+          std::string mode = "system";
+          if (const auto* mode_val = MapValue(*map, "mode")) {
+            if (const auto* mode_str = std::get_if<std::string>(mode_val)) {
+              mode = *mode_str;
+            }
+          }
+          const bool dark = BoolValue(*map, "dark", false);
+          SetThemePreference(mode, dark);
+          result->Success(flutter::EncodableValue(true));
+          return;
+        }
         if (call.method_name() != "exitForUpdate") {
           result->NotImplemented();
           return;

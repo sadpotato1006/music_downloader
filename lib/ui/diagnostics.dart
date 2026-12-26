@@ -1,4 +1,12 @@
-part of '../main.dart';
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+import '../app_info.dart';
+import '../app_log.dart';
+import 'components.dart';
+import 'theme.dart';
 
 class DiagnosticsPage extends StatelessWidget {
   const DiagnosticsPage({super.key});
@@ -9,8 +17,8 @@ class DiagnosticsPage extends StatelessWidget {
     return Scaffold(
       appBar: AppBar(
         title: const Text('诊断与日志'),
-        backgroundColor: Colors.white,
-        surfaceTintColor: Colors.white,
+        backgroundColor: themeSurface(context),
+        surfaceTintColor: Colors.transparent,
         actions: [
           IconButton(
             tooltip: '复制诊断信息',
@@ -46,13 +54,13 @@ class DiagnosticsPage extends StatelessWidget {
                   ),
                   Text(
                     '${entries.length} 条',
-                    style: const TextStyle(color: appMuted),
+                    style: TextStyle(color: themeMuted(context)),
                   ),
                 ],
               ),
               const SizedBox(height: 8),
               if (entries.isEmpty)
-                const _EmptyState(
+                const EmptyState(
                   icon: Icons.receipt_long_outlined,
                   text: '暂无日志\n应用运行、网络回退和数据恢复信息会显示在这里。',
                 )
@@ -111,7 +119,7 @@ class _DiagnosticSummary extends StatelessWidget {
   Widget build(BuildContext context) {
     return DecoratedBox(
       decoration: BoxDecoration(
-        color: Colors.white,
+        color: themeSurface(context),
         border: Border.all(color: themeLine(context)),
         borderRadius: BorderRadius.circular(16),
       ),
@@ -140,7 +148,7 @@ class _DiagnosticSummary extends StatelessWidget {
             const SizedBox(height: 5),
             SelectableText(
               '日志文件：${log.filePath ?? '不可用，仅保留内存日志'}',
-              style: const TextStyle(color: appMuted, fontSize: 12),
+              style: TextStyle(color: themeMuted(context), fontSize: 12),
             ),
           ],
         ),
@@ -156,10 +164,12 @@ class _DiagnosticLogTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final dark = isDarkTheme(context);
     final color = switch (entry.level) {
       AppLogLevel.info => themeAccent(context),
-      AppLogLevel.warning => Colors.orange.shade700,
-      AppLogLevel.error => Colors.red.shade700,
+      AppLogLevel.warning =>
+        dark ? Colors.orange.shade300 : Colors.orange.shade700,
+      AppLogLevel.error => dark ? Colors.red.shade300 : Colors.red.shade700,
     };
     final icon = switch (entry.level) {
       AppLogLevel.info => Icons.info_outline,
@@ -168,7 +178,7 @@ class _DiagnosticLogTile extends StatelessWidget {
     };
     return Card(
       elevation: 0,
-      color: Colors.white,
+      color: themeSurface(context),
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(14),
         side: BorderSide(color: themeLine(context)),
@@ -183,7 +193,7 @@ class _DiagnosticLogTile extends StatelessWidget {
         ),
         subtitle: Text(
           '${entry.timestamp.toLocal().toString().split('.').first} · ${entry.category}',
-          style: const TextStyle(fontSize: 11, color: appMuted),
+          style: TextStyle(fontSize: 11, color: themeMuted(context)),
         ),
         childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
         expandedCrossAxisAlignment: CrossAxisAlignment.start,
@@ -192,7 +202,7 @@ class _DiagnosticLogTile extends StatelessWidget {
             entry.detail == null || entry.detail!.isEmpty
                 ? entry.message
                 : entry.detail!,
-            style: const TextStyle(fontSize: 12, color: appInk),
+            style: TextStyle(fontSize: 12, color: themeInk(context)),
           ),
         ],
       ),

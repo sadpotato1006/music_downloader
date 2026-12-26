@@ -502,50 +502,36 @@ void main() {
       final searchState = tester.state(find.byType(app.SearchPage));
       controller.selectIndex(3);
       await tester.pumpAndSettle();
-      final pathField = find.descendant(
-        of: find.byType(app.SettingsPage),
-        matching: find.byType(TextField),
-      );
-      await tester.scrollUntilVisible(
-        pathField,
-        200,
-        scrollable: find
-            .descendant(
-              of: find.byType(app.SettingsPage),
-              matching: find.byType(Scrollable),
-            )
-            .first,
-      );
+      await tester.tap(find.byKey(const ValueKey('settings-entry-download')));
+      await tester.pumpAndSettle();
+      final pathField = find.byType(TextField).last;
       await tester.enterText(pathField, 'D:/尚未保存');
       final editedPath = tester.widget<TextField>(pathField).controller!;
       FocusManager.instance.primaryFocus?.unfocus();
-      final settingsScroll = tester.state<ScrollableState>(
-        find
-            .descendant(
-              of: find.byType(app.SettingsPage),
-              matching: find.byType(Scrollable),
-            )
-            .first,
-      );
-      settingsScroll.position.jumpTo(0);
+      controller.setTheme('lavender');
+      await tester.pumpAndSettle();
+      expect(tester.widget<TextField>(pathField).controller, same(editedPath));
+      expect(tester.widget<TextField>(pathField).controller!.text, 'D:/尚未保存');
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const ValueKey('settings-entry-appearance')));
       await tester.pumpAndSettle();
       for (final theme in appThemeIds) {
         final choice = find.byKey(ValueKey('theme-$theme'));
-        await tester.scrollUntilVisible(
-          choice,
-          250,
-          scrollable: find
-              .descendant(
-                of: find.byType(app.SettingsPage),
-                matching: find.byType(Scrollable),
-              )
-              .first,
-        );
+        await tester.ensureVisible(choice);
         await tester.pumpAndSettle();
         await tester.tap(choice);
         await tester.pumpAndSettle();
         expect(controller.settings!.theme, theme);
-        expect(editedPath.text, 'D:/尚未保存');
+        expect(find.byType(BackdropFilter), findsNothing);
+        expect(find.text('液态玻璃'), findsNothing);
+      }
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      for (final theme in appThemeIds) {
+        controller.setTheme(theme);
+        await tester.pumpAndSettle();
         final capsule = find.byKey(const ValueKey('navigation-capsule'));
         final actual = Theme.of(tester.element(capsule));
         final expected = app.qingTingTheme(theme: theme);
@@ -560,21 +546,7 @@ void main() {
           (_capsuleDecoration(tester).border! as Border).top.color,
           expected.colorScheme.outlineVariant,
         );
-        expect(find.byType(BackdropFilter), findsNothing);
-        expect(find.text('液态玻璃'), findsNothing);
       }
-      await tester.scrollUntilVisible(
-        pathField,
-        -250,
-        scrollable: find
-            .descendant(
-              of: find.byType(app.SettingsPage),
-              matching: find.byType(Scrollable),
-            )
-            .first,
-      );
-      expect(tester.widget<TextField>(pathField).controller, same(editedPath));
-      expect(tester.widget<TextField>(pathField).controller!.text, 'D:/尚未保存');
       controller.selectIndex(0);
       await tester.pumpAndSettle();
       expect(tester.state(find.byType(app.SearchPage)), same(searchState));
@@ -678,27 +650,7 @@ void main() {
         expect(tester.takeException(), isNull);
       }
       await capture('settings');
-      final settingsScroll = find
-          .descendant(
-            of: find.byType(app.SettingsPage),
-            matching: find.byType(Scrollable),
-          )
-          .first;
-      await tester.scrollUntilVisible(
-        find.byKey(const ValueKey('theme-lightGreen')),
-        250,
-        scrollable: settingsScroll,
-      );
-      await tester.pumpAndSettle();
-      final settingsPosition = tester
-          .state<ScrollableState>(settingsScroll)
-          .position;
-      settingsPosition.jumpTo(
-        (settingsPosition.pixels - 52).clamp(
-          0,
-          settingsPosition.maxScrollExtent,
-        ),
-      );
+      await tester.tap(find.byKey(const ValueKey('settings-entry-appearance')));
       await tester.pumpAndSettle();
       for (final theme in appThemeIds) {
         controller.setTheme(theme);
@@ -706,6 +658,8 @@ void main() {
         await capture('settings-$theme');
         expect(tester.takeException(), isNull);
       }
+      await tester.pageBack();
+      await tester.pumpAndSettle();
       controller.selectIndex(2);
       await tester.pumpAndSettle();
       Color? lastBorder;
@@ -922,21 +876,39 @@ void main() {
     // Vertical content scrolling must also leave the fixed chrome paint records
     // reusable, with no live backdrop filter reintroduced by the visible page.
     await tester.pumpAndSettle();
-    final settingsScroll = find
+    controller.downloadedTracks = [
+      for (var i = 0; i < 20; i++)
+        DownloadedTrack(
+          id: 'scroll-$i',
+          title: 'Song $i',
+          artist: 'Artist $i',
+          sourceUrl: 'https://example.test/$i',
+          path: 'D:/Music/song-$i.mp3',
+          format: 'mp3',
+          downloadedAt: DateTime(2026, 1, 1),
+        ),
+    ];
+    controller.selectIndex(2);
+    await tester.pumpAndSettle();
+    final scrollTarget = find
         .descendant(
-          of: find.byType(app.SettingsPage),
+          of: find.byType(app.LibraryPage),
           matching: find.byType(Scrollable),
         )
-        .first;
-    final scrollState = tester.state<ScrollableState>(settingsScroll);
+        .last;
+    final scrollState = tester.state<ScrollableState>(scrollTarget);
     final initialScroll = scrollState.position.pixels;
-    await tester.drag(settingsScroll, const Offset(0, -250));
+    final navBeforeScroll = pictures(navShell.debugLayer!).first.picture;
+    final playerBeforeScroll = pictures(
+      playerShell.debugLayer!,
+    ).map((layer) => layer.picture).toList();
+    await tester.drag(scrollTarget, const Offset(0, -250));
     await tester.pumpAndSettle();
     expect(scrollState.position.pixels, greaterThan(initialScroll));
-    expect(pictures(navShell.debugLayer!).first.picture, same(navPicture));
+    expect(pictures(navShell.debugLayer!).first.picture, same(navBeforeScroll));
     expect(
       pictures(playerShell.debugLayer!).map((layer) => layer.picture).toList(),
-      orderedEquals(playerPictures),
+      orderedEquals(playerBeforeScroll),
     );
     expect(tester.layers.whereType<BackdropFilterLayer>(), isEmpty);
     expect(tester.binding.transientCallbackCount, 0);
@@ -1183,10 +1155,12 @@ void main() {
         ),
       );
       final action = platform == AppUpdatePlatform.android ? '安装更新' : '前往下载';
+      await tester.tap(find.byKey(const ValueKey('settings-entry-update')));
+      await tester.pumpAndSettle();
       await tester.scrollUntilVisible(
         find.text(action),
         250,
-        scrollable: find.byType(Scrollable).first,
+        scrollable: find.byType(Scrollable).last,
       );
       await tester.pumpAndSettle();
       expect(find.text('启动时检查更新'), findsOneWidget);
@@ -1229,10 +1203,12 @@ void main() {
           home: Scaffold(body: app.SettingsPage(controller: controller)),
         ),
       );
+      await tester.tap(find.byKey(const ValueKey('settings-entry-update')));
+      await tester.pumpAndSettle();
       await tester.scrollUntilVisible(
         find.text('启动时检查更新'),
         250,
-        scrollable: find.byType(Scrollable).first,
+        scrollable: find.byType(Scrollable).last,
       );
       await tester.pumpAndSettle();
       expect(find.text('软件更新'), findsOneWidget);
@@ -1286,11 +1262,9 @@ void main() {
       await tester.tap(find.text('稍后'));
       await tester.pumpAndSettle();
       expect(updates.status, AppUpdateStatus.ready);
-      await tester.scrollUntilVisible(
-        find.text('联系作者'),
-        300,
-        scrollable: find.byType(Scrollable).first,
-      );
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('settings-entry-about')));
       await tester.pumpAndSettle();
       final releaseBounds = tester.getRect(find.text('打开发布页'));
       expect(
@@ -5230,6 +5204,8 @@ void main() {
         home: Scaffold(body: app.SettingsPage(controller: controller)),
       ),
     );
+    await tester.tap(find.byKey(const ValueKey('settings-entry-download')));
+    await tester.pumpAndSettle();
     await tester.ensureVisible(find.text('审阅 1 个待确认结果'));
     await tester.tap(find.text('审阅 1 个待确认结果'));
     await tester.pumpAndSettle();

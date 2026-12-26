@@ -95,4 +95,47 @@ void main() {
       expect(changes, 1);
     },
   );
+
+  test(
+    'themeMode defaults to system, rejects invalid values, and notifies only on change',
+    () async {
+      final saved = <AppSettings>[];
+      final settings = SettingsController(save: (value) async => saved.add(value));
+      addTearDown(settings.dispose);
+      expect(settings.value!.themeMode, 'system');
+      expect(settings.themeMode.value, 'system');
+      expect(
+        AppSettings.fromJson({'downloadDirectory': 'music'}).themeMode,
+        'system',
+      );
+      for (final invalid in [null, 'oled', 123]) {
+        expect(
+          AppSettings.fromJson({
+            'downloadDirectory': 'music',
+            'themeMode': invalid,
+          }).themeMode,
+          'system',
+        );
+      }
+      var modeChanges = 0;
+      settings.themeMode.addListener(() => modeChanges++);
+      settings.setTheme('lavender');
+      settings.update((value) => value.copyWith(volume: 55));
+      expect(modeChanges, 0);
+      settings.setThemeMode('dark');
+      settings.setThemeMode('dark');
+      expect(modeChanges, 1);
+      expect(settings.themeMode.value, 'dark');
+      await settings.flush();
+      expect(saved.last.themeMode, 'dark');
+      final restored = AppSettings.fromJson(saved.last.toJson());
+      expect(restored.themeMode, 'dark');
+      settings.setThemeMode('light');
+      expect(modeChanges, 2);
+      expect(settings.themeMode.value, 'light');
+      settings.setThemeMode('invalid-mode');
+      expect(settings.themeMode.value, 'system');
+      await settings.flush();
+    },
+  );
 }

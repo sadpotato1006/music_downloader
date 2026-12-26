@@ -4,6 +4,7 @@ part of '../app_controller.dart';
 // to SettingsController; only application-wide side effects stay here.
 extension AppControllerSettingsActions on AppController {
   void setTheme(String theme) => preferences.setTheme(theme);
+  void setThemeMode(String themeMode) => preferences.setThemeMode(themeMode);
 
   Future<void> setCheckUpdatesOnStartup(bool enabled) =>
       preferences.setCheckUpdatesOnStartup(enabled);

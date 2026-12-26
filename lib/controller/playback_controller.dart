@@ -210,7 +210,53 @@ extension AppControllerPlaybackActions on AppController {
 
   Future<void> _stopPlayback() {
     _beginPlaybackRequest();
+    _lastPrefetchedUpcomingKey = null;
+    audioCache.cancelPrefetch();
     return _runPlaybackMutation(player.stop);
+  }
+
+  PlayerItem? _upcomingTrackForPrefetch() {
+    if (queue.isEmpty || repeatMode == RepeatMode.one) return null;
+    if (currentQueueIndex >= 0 && currentQueueIndex + 1 < queue.length) {
+      return queue[currentQueueIndex + 1];
+    }
+    if (repeatMode == RepeatMode.all && queue.length > 1) {
+      return queue.first;
+    }
+    return null;
+  }
+
+  void _maybePrefetchUpcomingTrack() {
+    if (_isDisposed || _preparingToExit || !player.isPlaying) return;
+    final duration = player.duration;
+    if (duration <= Duration.zero) return;
+    final remaining = duration - player.position;
+    if (remaining > const Duration(seconds: 20) || remaining <= Duration.zero) {
+      return;
+    }
+    final nextItem = _upcomingTrackForPrefetch();
+    if (nextItem == null || nextItem.localPath != null) return;
+    final cacheKey = nextItem.audioCacheKey;
+    if (cacheKey == null || cacheKey.isEmpty || nextItem.uri.isEmpty) return;
+    final signature = '$cacheKey\u0000${nextItem.uri}';
+    if (_lastPrefetchedUpcomingKey == signature) return;
+    _lastPrefetchedUpcomingKey = signature;
+    unawaited(
+      audioCache
+          .prefetch(
+            cacheKey,
+            AudioCandidate(
+              url: nextItem.uri,
+              format: nextItem.audioCacheFormat ?? '',
+              headers: nextItem.headers,
+            ),
+          )
+          .catchError((Object _) {
+            if (_lastPrefetchedUpcomingKey == signature) {
+              _lastPrefetchedUpcomingKey = null;
+            }
+          }),
+    );
   }
 
   Future<void> playNext() {
@@ -374,8 +420,13 @@ extension AppControllerPlaybackActions on AppController {
     return true;
   }
 
+  bool get isMuted => (settings?.volume ?? 100) <= 0;
+
   Future<void> setVolume(double value) async {
     final normalized = value.clamp(0, 100).toDouble();
+    if (normalized > 0) {
+      _lastNonZeroVolume = normalized;
+    }
     await player.setVolume(normalized);
     if (settings == null) {
       return;
@@ -383,6 +434,16 @@ extension AppControllerPlaybackActions on AppController {
     preferences.update((value) => value.copyWith(volume: normalized));
     unawaited(_syncAndroidMediaControls(force: true));
     _notify();
+  }
+
+  Future<void> toggleMute() async {
+    final current = settings?.volume ?? 100;
+    if (current > 0) {
+      _lastNonZeroVolume = current;
+      await setVolume(0);
+    } else {
+      await setVolume(_lastNonZeroVolume > 0 ? _lastNonZeroVolume : 100);
+    }
   }
 
   void cycleRepeatMode() {

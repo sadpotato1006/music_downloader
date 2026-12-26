@@ -411,8 +411,8 @@ class _LyricsSettingSlider extends StatelessWidget {
             ),
             Text(
               valueLabel,
-              style: const TextStyle(
-                color: appMuted,
+              style: TextStyle(
+                color: themeMuted(context),
                 fontWeight: FontWeight.w700,
               ),
             ),
@@ -508,7 +508,7 @@ class _LyricsCustomColorChoice extends StatelessWidget {
           width: 36,
           height: 36,
           decoration: BoxDecoration(
-            color: selected ? color : Colors.white,
+            color: selected ? color : themeSurface(context),
             shape: BoxShape.circle,
             border: Border.all(
               color: selected ? themeAccent(context) : themeLine(context),
@@ -525,9 +525,9 @@ class _LyricsCustomColorChoice extends StatelessWidget {
           child: Icon(
             Icons.palette_outlined,
             size: 18,
-            color: selected && color.computeLuminance() < 0.55
-                ? Colors.white
-                : appInk,
+            color: selected
+                ? (color.computeLuminance() < 0.55 ? Colors.white : appInk)
+                : themeInk(context),
           ),
         ),
       ),
