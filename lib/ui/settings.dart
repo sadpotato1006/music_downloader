@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:font_awesome_flutter/font_awesome_flutter.dart';
 
+import '../app_info.dart' show appReleaseVersion;
 import '../app_update_service.dart' show appReleasePage;
 import '../models.dart';
 import '../settings_controller.dart';
@@ -772,6 +773,25 @@ class _AboutSettingsBody extends StatelessWidget {
   Widget build(BuildContext context) {
     return Column(
       children: [
+        SettingPanel(
+          title: '当前版本',
+          child: Row(
+            children: [
+              Icon(Icons.info_outline, color: themeMuted(context)),
+              const SizedBox(width: 12),
+              Expanded(
+                child: SelectableText(
+                  'v$appReleaseVersion',
+                  style: TextStyle(
+                    color: themeInk(context),
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 14),
         SettingPanel(
           title: '源代码',
           child: Column(

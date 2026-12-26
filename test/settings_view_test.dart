@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:qingting/app_info.dart';
 import 'package:qingting/models.dart';
 import 'package:qingting/settings_controller.dart';
 import 'package:qingting/ui/settings.dart';
@@ -380,6 +381,11 @@ void main() {
       await tester.pageBack();
       await tester.pumpAndSettle();
       expect(find.text('跟随系统 · 青竹'), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('settings-entry-about')));
+      await tester.pumpAndSettle();
+      expect(find.text('当前版本'), findsOneWidget);
+      expect(find.text('v$appReleaseVersion'), findsOneWidget);
       await preferences.flush();
     },
   );

@@ -27,6 +27,7 @@ jobs:
       - name: Analyze and test
         run: |
           flutter pub get --enforce-lockfile
+          dart tools/sync_version.dart --check
           flutter analyze --no-pub
           flutter test --no-pub
       - name: Build packages

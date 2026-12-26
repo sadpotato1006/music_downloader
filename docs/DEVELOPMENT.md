@@ -192,7 +192,7 @@ flutter test test/xiagebao_source_test.dart test/my_free_mp3_source_test.dart
 
 下歌宝使用公开搜索 `/s/<关键词>` 与详情 `/music/<ID>` 页面；支持页面直接音频和 `<audio>` / `<source>`，共享已有 HTML 元数据解析能力。其来源 ID 使用 `xgb:` 前缀，避免与歌曲宝数字 ID 混淆。验证页返回错误，网盘 `/dp/` 与外部分享链接不进入音频候选。解析与拒绝路径有离线测试；2026-10-26 当前开发网络的直接请求和浏览器均触发 Cloudflare 验证，真实搜索、播放和下载尚未完成联调，发布验证时应在可正常访问的网络再检查。
 
-本次版本为 `1.7.3+43`，各平台安装包集中存放于 `dist/v1.7.3/`。Linux 包需使用独立 Linux 源码副本和缓存构建，不能复用 Windows `.dart_tool/`。
+本次版本为 `1.8.0+44`，各平台安装包集中存放于 `dist/v1.8.0/`。Linux 包需使用独立 Linux 源码副本和缓存构建，不能复用 Windows `.dart_tool/`。
 
 ## 代码与资料
 
@@ -212,7 +212,7 @@ flutter test test/xiagebao_source_test.dart test/my_free_mp3_source_test.dart
 
 图标恢复为原有 `mipmap-*/ic_launcher.png`。`QingTingActivity` 是唯一带 MAIN/LAUNCHER 的真实入口，始终启用。先前版本的别名只保留为无 LAUNCHER 的兼容入口，方便既有显式快捷方式启动；应用不再调用 `setComponentEnabledSetting(s)`，避免禁用正在使用的入口触发系统关闭任务。旧别名的已禁用状态不会影响新的真实桌面入口。Flutter 调试也可直接识别真实入口。
 
-对外发布号为 `1.7.3`，Android `versionCode` 继续递增为 43，安装时可覆盖前一构建并保留数据。界面只显示发布号，诊断导出和更新清单保留完整构建号。恢复使用固定图标后，不再有图标同步通道或前台/后台切换图标任务。
+对外发布号为 `1.8.0`，Android `versionCode` 继续递增为 44，安装时可覆盖前一构建并保留数据。界面只显示发布号，诊断导出和更新清单保留完整构建号。恢复使用固定图标后，不再有图标同步通道或前台/后台切换图标任务。
 
 ### 导航与刷新率
 

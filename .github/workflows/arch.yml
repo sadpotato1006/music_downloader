@@ -34,6 +34,7 @@ jobs:
             cd /home/builder/qingting
             flutter config --enable-linux-desktop --no-analytics
             flutter pub get --enforce-lockfile
+            dart tools/sync_version.dart --check
             flutter analyze --no-pub
             flutter test --no-pub
             bash tools/arch/build-arch.sh
