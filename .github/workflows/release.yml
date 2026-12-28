@@ -148,28 +148,11 @@ jobs:
             }
           }
           gradle.beforeSettings { settings ->
-            settings.pluginManagement.repositories {
-              maven {
-                name = 'GoogleMavenCentralMirror'
-                url = uri(mirrorUrl)
-              }
-            }
             rewriteRepos(settings.pluginManagement.repositories)
+            rewriteRepos(settings.dependencyResolutionManagement.repositories)
           }
           gradle.beforeProject { project ->
-            project.buildscript.repositories {
-              maven {
-                name = 'GoogleMavenCentralMirror'
-                url = uri(mirrorUrl)
-              }
-            }
             rewriteRepos(project.buildscript.repositories)
-            project.repositories {
-              maven {
-                name = 'GoogleMavenCentralMirror'
-                url = uri(mirrorUrl)
-              }
-            }
             rewriteRepos(project.repositories)
           }
           EOF
