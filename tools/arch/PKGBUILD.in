@@ -6,7 +6,7 @@ pkgdesc='Music search, playback, downloads and local library'
 arch=('x86_64')
 url='https://github.com/sadpotato1006/music_downloader'
 depends=(
-  'gtk3' 'mpv' 'glibc' 'gcc-libs' 'glib2' 'cairo' 'pango'
+  'gtk3' 'mpv' 'glibc' 'libgcc' 'libstdc++' 'glib2' 'cairo' 'pango'
   'libepoxy' 'fontconfig' 'gdk-pixbuf2' 'harfbuzz' 'zlib'
   'mimalloc>=@MIMALLOC_ABI@' 'mimalloc<@MIMALLOC_NEXT_ABI@'
   'xdg-user-dirs' 'hicolor-icon-theme' 'libsecret'
